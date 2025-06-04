@@ -14,23 +14,13 @@ from urllib.parse import urlparse
 import numpy as np
 import pandas as pd
 
-# ========== THIRD PARTY IMPORTS ==========
 import requests
 from requests.adapters import HTTPAdapter, Retry
+import geopandas as gpd
+from prophet import Prophet
 
-try:
-    import geopandas as gpd
-except ImportError:
-    raise ImportError("geopandas is required for spatial operations")
-try:
-    from prophet import Prophet
-except ImportError:
-    Prophet = None
-    logging.warning("Prophet is not installed. Forecasting routines will be skipped.")
-
-# ========== CONFIGURATION & LOGGING ==========
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.DEBUG,
     format="%(asctime)s | %(levelname)s | %(message)s",
     handlers=[logging.FileHandler("pipeline.log", mode="w"), logging.StreamHandler()],
 )
@@ -41,6 +31,7 @@ BASE_DIRS = {
     "geojson": Path("geojson"),
     "normalized": Path("normalized"),
 }
+
 for path in BASE_DIRS.values():
     path.mkdir(parents=True, exist_ok=True)
 
@@ -172,6 +163,7 @@ DEPENDENCIES = {
         "generate_enhanced_metrics_with_seifa",
         "generate_forecast_table",
     ],
+    "patch_mb_allocations_with_sal": ["spatial_point_in_polygon_join_wrapper"],
     "integrate_sa1_seifa_to_sa2": ["generate_metrics_table"],
 }
 
