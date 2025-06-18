@@ -657,25 +657,7 @@ def deduplicate(df, subset_cols):
     return df.drop_duplicates(subset=subset_cols)
 
 
-def enrich_with_demographics(metrics, tenure, roof):
-    if (
-        "Owner_Occupancy_Rate" in tenure.columns
-        and "Suitable_Roof_Fraction" in roof.columns
-    ):
-        metrics = metrics.merge(
-            tenure[["SA2_CODE_2021", "Owner_Occupancy_Rate"]],
-            on="SA2_CODE_2021",
-            how="left",
-        )
-        metrics = metrics.merge(roof, on="SA2_CODE", how="left")
-        metrics["Eligible_Dwellings"] = (
-            metrics["Dwelling_Count"]
-            * metrics["Owner_Occupancy_Rate"].fillna(1.0)
-            * metrics["Suitable_Roof_Fraction"].fillna(1.0)
-        )
-    else:
-        logging.warning("Demographic overlays missing expected columns.")
-    return metrics
+
 
 
 def enrich_with_commercial_overlay(summary, grid):
@@ -716,23 +698,6 @@ def benchmark_vs_external(pipeline_df, benchmark_df, key="Year",
     )
     return compare
 
-
-def enrich_metrics_sector_commercial(
-    metrics_path, tenure_path, roof_path, grid_path, out_path
-):
-    try:
-        metrics = pd.read_csv(metrics_path)
-        tenure = pd.read_csv(tenure_path)
-        roof = pd.read_csv(roof_path)
-        grid = pd.read_csv(grid_path)
-        metrics = enrich_with_demographics(metrics, tenure, roof)
-        metrics = enrich_with_commercial_overlay(metrics, grid)
-        metrics.to_csv(out_path, index=False)
-        logging.info(
-            f"Sector/commercial overlays and demographic enrichment applied: {out_path}"
-        )
-    except Exception as e:
-        logging.warning(f"Sector/commercial overlay enrichment skipped: {e}")
 
 
 def run_forecast_for_geos(config, geos=("state", "gccsa", "sa4")):
@@ -2057,92 +2022,97 @@ def generate_unified_large_scale_solar_summary(config):
 
 
 def generate_metrics_table(config):
-    demo = pd.read_csv(config["normalized"] / "sa2_demographics.csv", dtype=str)
-    installs = pd.read_csv(
-        config["normalized"] / "solar_installation_totals.csv", dtype=str
-    )
-    alloc = pd.read_csv(config["normalized"] / "sa2_allocations.csv", dtype=str)
-    join_id = "SA2_CODE"
-    alloc = alloc.rename(
-        columns={c: join_id for c in alloc.columns if c.startswith(join_id)}
-    )
-    installs = installs.rename(
-        columns={c: join_id for c in installs.columns if c.startswith(join_id)}
-    )
-    demo = demo.rename(
-        columns={c: join_id for c in demo.columns if c.startswith(join_id)}
-    )
-    for label, df in [("alloc", alloc), ("installs", installs), ("demo", demo)]:
-        dups = df[df.duplicated(subset=[join_id], keep=False)]
-        if not dups.empty:
-            logging.warning(
-                f"⚠️ Duplicated {join_id} values found in {label}: {dups[join_id].tolist()}"
-            )
-            df.drop_duplicates(subset=[join_id], inplace=True)
-    merged = alloc.merge(demo, on=join_id, how="left",
-                         suffixes=("", "_demo")).merge(
-        installs, on=join_id, how="left", suffixes=("", "_installs")
-    )
-    merged = coerce_numeric(
-        merged, ["Population", "Dwelling_Count", "Small_Solar_Installations"]
-    )
-    merged["Small_Solar_Installations"] = (
-        merged["Small_Solar_Installations"].fillna(0).astype(int)
-    )
-    merged["Population"] = merged["Population"].fillna(0).astype(int)
-    merged["Dwelling_Count"] = merged["Dwelling_Count"].fillna(0).astype(int)
 
+    # --- Load inputs ---
+    demo = pd.read_csv(config["normalized"] / "sa2_demographics.csv", dtype=str)
+    installs = pd.read_csv(config["normalized"] / "solar_installation_totals.csv", dtype=str)
+    alloc = pd.read_csv(config["normalized"] / "sa2_allocations.csv", dtype=str)
+
+    join_id = "SA2_CODE"
+
+    # --- Harmonize column names ---
+    alloc = alloc.rename(columns={c: join_id for c in alloc.columns if c.startswith(join_id)})
+    installs = installs.rename(columns={c: join_id for c in installs.columns if c.startswith(join_id)})
+    demo = demo.rename(columns={c: join_id for c in demo.columns if c.startswith(join_id)})
+
+    # --- Deduplicate on join_id ---
+    for label, df in [("alloc", alloc), ("installs", installs), ("demo", demo)]:
+        pre = len(df)
+        df.drop_duplicates(subset=[join_id], inplace=True)
+        post = len(df)
+        logging.info(f"✅ {label} deduplicated: {pre} → {post} rows")
+
+    # --- Merge dataframes ---
+    merged = (
+        alloc.merge(demo, on=join_id, how="left", suffixes=("", "_demo"))
+        .merge(installs, on=join_id, how="left", suffixes=("", "_installs"))
+    )
+
+    # --- Coerce numeric fields ---
+    for col in ["Population", "Dwelling_Count", "Small_Solar_Installations"]:
+        merged[col] = pd.to_numeric(merged[col], errors="coerce").fillna(0).astype(int)
+
+    # --- Validate final row count and dwelling total ---
+    logging.info(f"📊 Merged metrics table: {len(merged)} rows")
+    total_dwellings = merged["Dwelling_Count"].sum()
+    logging.info(f"🏠 Total Dwelling_Count: {total_dwellings:,}")
+
+    # --- Compute metrics ---
     merged["Per_Capita_Installations"] = np.where(
         merged["Population"] >= 1,
-        (
-            merged["Small_Solar_Installations"].astype(float)
-            / merged["Population"].astype(float)
-        ).round(4),
+        (merged["Small_Solar_Installations"] / merged["Population"]).round(4),
         np.nan,
-    )
+        )
 
-    # Installations per 1000 dwellings,
-    # e.g. dwellings = 4599, installations = 1714
-    # 1714 / (4599 / 1000) = 1714 / 4.599 = 372.69 installations per 1000 dwellings
     merged["Installations_Per_1000_Dwellings"] = np.where(
         merged["Dwelling_Count"] >= 1,
-        (
-            merged["Small_Solar_Installations"].astype(float)
-            / (merged["Dwelling_Count"].astype(float) / 1000)
-        ).round(2),
+        (merged["Small_Solar_Installations"] / (merged["Dwelling_Count"] / 1000)).round(2),
         np.nan,
-    )
+        )
 
-    # Installations per 1000 dwellings using 1:1000th scaling, to be scaled up in the UI later with a height map
     merged["Installations_Per_Dwelling_Scaled"] = np.where(
         merged["Dwelling_Count"] >= 1,
-        (
-            merged["Small_Solar_Installations"].astype(float)
-            / merged["Dwelling_Count"].astype(float)
-            / 1000
-        ).round(6),
+        (merged["Small_Solar_Installations"] / merged["Dwelling_Count"] / 1000).round(6),
         np.nan,
-    )
+        )
 
-    for c in [
+    # Clean up infinite/invalid values
+    for col in [
         "Per_Capita_Installations",
         "Installations_Per_1000_Dwellings",
         "Installations_Per_Dwelling_Scaled",
     ]:
-        merged[c] = merged[c].replace([np.inf, -np.inf], np.nan)
+        merged[col] = merged[col].replace([np.inf, -np.inf], np.nan)
 
+    # --- Write metrics ---
     output_csv = config["normalized"] / "solar_installation_metrics.csv"
-    write_table(output_csv, merged)
-    logging.info(f"✅ SA2 metrics table saved: {output_csv.resolve()}")
+    merged.to_csv(output_csv, index=False)
+    logging.info(f"✅ SA2 metrics table written: {output_csv.resolve()}")
 
-    # --- Attach SA2 centroids ---
+    # --- Attach centroids if available ---
     geojson_path = config["geojson"] / "SA2_2021_AUST_GDA2020.geojson"
     if geojson_path.exists():
-        centroids = load_sa2_centroids(geojson_path)
-        metrics = pd.read_csv(output_csv, dtype=str)
-        metrics = attach_sa2_coordinates(metrics, centroids)
-        write_table(output_csv, metrics)
-        logging.info("✅ Centroids added to SA2 metrics table.")
+        from geopandas import read_file
+        from shapely.geometry import shape
+
+        centroids = read_file(geojson_path)
+        if centroids.crs is None or not centroids.crs.is_geographic:
+            centroids = centroids.to_crs(epsg=4326)
+
+        centroids["SA2_CODE"] = centroids["SA2_CODE21"].astype(str).str.zfill(9)
+        centroids["Latitude"] = centroids.geometry.centroid.y.round(6)
+        centroids["Longitude"] = centroids.geometry.centroid.x.round(6)
+        centroids["Centroid"] = centroids.apply(lambda r: f"{r.Latitude},{r.Longitude}", axis=1)
+
+        merged = pd.read_csv(output_csv, dtype=str)
+        merged = merged.merge(
+            centroids[["SA2_CODE", "Latitude", "Longitude", "Centroid"]],
+            on="SA2_CODE",
+            how="left",
+        )
+        merged.to_csv(output_csv, index=False)
+        logging.info("📍 Centroids added to metrics table.")
+
 
 
 def generate_sres_sa2_installations_time_series(config):
@@ -2500,19 +2470,6 @@ def run_pipeline_parallel(
 
     # Region-by-region aggregation checks (robust, with col_priority auto-selection)
     run_enhanced_geographic_aggregation_checks()
-
-    # Enrichment (only if all prerequisites exist)
-    metrics_path = BASE_DIRS["normalized"] / "solar_installation_metrics.csv"
-    tenure_path = BASE_DIRS["normalized"] / "sa2_tenure.csv"
-    roof_path = BASE_DIRS["normalized"] / "roof_suitability.csv"
-    grid_path = BASE_DIRS["normalized"] / "grid_hosting_capacity.csv"
-    out_path = BASE_DIRS[
-                   "normalized"] / "solar_installation_metrics_enriched.csv"
-    if all(Path(p).exists() for p in
-           [metrics_path, tenure_path, roof_path, grid_path]):
-        enrich_metrics_sector_commercial(
-            metrics_path, tenure_path, roof_path, grid_path, out_path
-        )
 
     # Forecasting and benchmarks (if outputs exist)
     run_forecast_for_geos(config)
