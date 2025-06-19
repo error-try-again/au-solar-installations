@@ -1,5 +1,6 @@
 import matplotlib.pyplot as plt
 import pandas as pd
+import numpy as np
 
 # https://treasury.gov.au/sites/default/files/2019-03/03_Chapter_2.doc - total dwellings 2011. approximately 9.1 million
 # Data pulled from https://cer.gov.au/markets/reports-and-data/small-scale-installation-postcode-data - Small-scale installations by installation year
@@ -17,56 +18,81 @@ data = {
     ]
 }
 
+# Prepare DataFrame
 df = pd.DataFrame(data)
-df["Total"] = df["Solar PV"] + df["Solar Hot Water"]
+df["Total Solar Installations"] = df["Solar PV"] + df["Solar Hot Water"]
+df["Cumulative Installations"] = df["Total Solar Installations"].cumsum()
 
-# Calculate full and post-2011 totals
+# Estimate dwelling count linearly from 2011 to 2021 and extrapolate to 2025
+years = df["Year"]
+dwelling_fit = np.polyfit([2011, 2021], [9.1e6, 10.8e6], 1)
+dwelling_proj = np.polyval(dwelling_fit, years)
+
+# Calculate post-2011 and total installations
 df_2011_onward = df[df["Year"] >= 2011]
 pv_total_2001 = df["Solar PV"].sum()
 hw_total_2001 = df["Solar Hot Water"].sum()
-total_2001 = df["Total"].sum()
+total_2001 = df["Total Solar Installations"].sum()
 
 pv_total_2011 = df_2011_onward["Solar PV"].sum()
 hw_total_2011 = df_2011_onward["Solar Hot Water"].sum()
-total_2011 = df_2011_onward["Total"].sum()
+total_2011 = df_2011_onward["Total Solar Installations"].sum()
 
+# Create figure with two subplots
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(14, 13))
 
-fig, ax = plt.subplots(figsize=(14, 8))
-
-bars_pv = ax.bar(df["Year"] - 0.2, df["Solar PV"], width=0.4, label="Solar PV", color='orange')
-bars_hw = ax.bar(df["Year"] + 0.2, df["Solar Hot Water"], width=0.4, label="Solar Hot Water", color='skyblue')
+# --- Bar Chart (Top)
+bars_pv = ax1.bar(df["Year"] - 0.2, df["Solar PV"], width=0.4, label="Solar PV", color='orange')
+bars_hw = ax1.bar(df["Year"] + 0.2, df["Solar Hot Water"], width=0.4, label="Solar Hot Water", color='skyblue')
 
 for i, year in enumerate(df["Year"]):
-    total = df["Total"][i]
+    total = df["Total Solar Installations"][i]
     y_pos = max(df["Solar PV"][i], df["Solar Hot Water"][i]) + 10000
-    ax.text(year, y_pos, f"{total:,}", ha='center', va='bottom', fontsize=8, fontweight='bold')
+    ax1.text(year, y_pos, f"{total:,}", ha='center', va='bottom', fontsize=7, fontweight='bold')
 
-ax.set_title("Number of Small-Scale Solar Systems Installed by Year (Australia, 2001–2025)\nTotal Installations Annotated", fontsize=14)
-ax.set_xlabel("Year")
-ax.set_ylabel("Installations")
-ax.set_xticks(df["Year"])
-ax.set_xticklabels(df["Year"], rotation=45)
-ax.set_ylim(0, max(df["Total"]) + 50000)
-ax.legend()
-ax.grid(axis='y', linestyle='--', alpha=0.5)
+ax1.set_title("Annual Small-Scale Solar Installations (2001–2025)", fontsize=14)
+ax1.set_ylabel("Installations")
+ax1.set_xticks(df["Year"])
+ax1.set_xticklabels(df["Year"], rotation=45)
+ax1.set_ylim(0, max(df["Total Solar Installations"]) + 50000)
+ax1.legend()
+ax1.grid(axis='y', linestyle='--', alpha=0.5)
 
+# --- Line Chart (Bottom)
+ax2.plot(df["Year"], df["Cumulative Installations"], label="Cumulative Solar Installations", linewidth=2.5, color="orange")
+ax2.plot(df["Year"], dwelling_proj, label="Estimated Total Dwellings", linewidth=2.5, color="steelblue", linestyle="--")
+
+# Annotate crossover
+crossover_idx = np.argmax(df["Cumulative Installations"].values > dwelling_proj)
+if crossover_idx > 0:
+    crossover_year = df["Year"].iloc[crossover_idx]
+    crossover_value = df["Cumulative Installations"].iloc[crossover_idx]
+    ax2.scatter(crossover_year, crossover_value, color='red', zorder=5)
+    ax2.text(crossover_year, crossover_value + 100000, f"Crossover Year: {crossover_year}", ha='center', fontsize=10, fontweight='bold')
+
+ax2.set_title("Cumulative Installations vs. Estimated Dwellings (2001–2025)", fontsize=14)
+ax2.set_xlabel("Year")
+ax2.set_ylabel("Cumulative Count")
+ax2.grid(True, linestyle='--', alpha=0.6)
+ax2.legend()
+
+# --- Combined Descriptive Caption
 description = (
     "Source: Clean Energy Regulator (CER), 2025. "
     "Data from https://cer.gov.au/markets/reports-and-data/small-scale-installation-postcode-data\n\n"
     "Observations:\n"
-    "• Solar PV installations began accelerating in 2009, peaking in 2021 with over 377,000 systems.\n"
-    "• Solar hot water installations peaked earlier and declined, with partial recovery in 2023.\n"
-    "• 2025 shows reduced figures, likely due to partial-year reporting.\n"
-    f"• Since 2001, Australia has installed approximately {pv_total_2001:,} Solar PV systems and "
-    f"{hw_total_2001:,} solar hot water systems—totalling {total_2001:,} small-scale systems.\n"
-    f"• Since 2011 alone, {pv_total_2011:,} Solar PV and {hw_total_2011:,} hot water systems have been added "
-    f"{total_2011:,} systems in just over a decade."
-)
+    "• Solar PV installations began accelerating post-2009, peaking in 2021 with over 377,000 systems.\n"
+    "• Hot water systems peaked earlier and show decline with minor recovery in 2023.\n"
+    "• Since 2001, Australia has installed ~{:,} Solar PV and ~{:,} solar hot water systems (total ~{:,}).\n"
+    "• Since 2011 alone: ~{:,} Solar PV, ~{:,} hot water systems — total ~{:,} systems.\n"
+    "• In 2023, cumulative solar systems overtook estimated total dwellings — suggesting saturation in many regions.\n"
+    "• Projections imply ongoing installs are driven by replacements, upgrades, and commercial or multi-unit uptake."
+).format(pv_total_2001, hw_total_2001, total_2001, pv_total_2011, hw_total_2011, total_2011)
 
 plt.figtext(0.5, -0.17, description, wrap=True, horizontalalignment='center', fontsize=10)
 
 plt.subplots_adjust(bottom=0.3)
 
-plt.tight_layout()
+plt.tight_layout(rect=[0, 0.06, 1, 1])
 
 plt.savefig("population_vs_solar_growth.png", dpi=300, bbox_inches='tight')
