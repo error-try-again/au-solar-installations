@@ -440,29 +440,47 @@ def harmonize_geocode_columns(df, mapping=None, inplace=True):
             df.rename(columns={src: tgt}, inplace=True)
     return df if not inplace else None
 
+def extract_all_zip_archives(
+    downloads_dir: Path,
+    extracted_dir: Path,
+    required_exts: list = None,   # e.g. [".shp"] for spatial, or None for any
+    folder_mode: str = "by_name"  # "by_name" = extract to subdir by zip name
+):
+    """
+    Extract all ZIP files found in downloads_dir to extracted_dir.
 
-def extract_shapefile_zips(downloads_dir, extracted_dir, zip_file_names):
-    for zip_name in tqdm(zip_file_names, desc="Extracting shapefile ZIPs", ncols=90, unit="zip"):
-        zip_path = downloads_dir / zip_name
-        folder_name = zip_name.replace(".zip", "")
-        out_dir = extracted_dir / folder_name
-        if not zip_path.exists():
-            logging.warning(f"⛔ Missing shapefile zip: {zip_path}")
-            continue
+    Args:
+        downloads_dir (Path): Directory where .zip files reside.
+        extracted_dir (Path): Destination directory for extraction.
+        required_exts (list, optional): Only succeed if these file extensions found inside ZIP. Default None (skip check).
+        folder_mode (str): "by_name" (default): each ZIP to folder named after ZIP (no .zip)
+    """
+    zip_files = list(downloads_dir.glob("*.zip"))
+    if not zip_files:
+        logging.info(f"🔍 No ZIP files found in {downloads_dir}")
+        return
+
+    for zip_path in tqdm(zip_files, desc="Extracting all ZIPs", ncols=90, unit="zip"):
+        folder_name = zip_path.stem if folder_mode == "by_name" else ""
+        out_dir = extracted_dir / folder_name if folder_name else extracted_dir
+
         if out_dir.exists() and any(out_dir.iterdir()):
             logging.info(f"✅ Already extracted: {out_dir}")
             continue
-        logging.info(f"🗜️ Extracting {zip_path} to {out_dir}")
+
+        logging.info(f"🗜️ Extracting {zip_path.name} to {out_dir}")
         out_dir.mkdir(parents=True, exist_ok=True)
         try:
             with zipfile.ZipFile(zip_path, "r") as z:
                 z.extractall(out_dir)
-            extracted_files = list(out_dir.iterdir())
-            if not any(f.suffix == ".shp" for f in extracted_files):
-                raise IOError(f"Extraction incomplete: No .shp in {out_dir}")
+            if required_exts:
+                extracted_files = [f for f in out_dir.rglob("*") if f.is_file()]
+                if not any(f.suffix.lower() in required_exts for f in extracted_files):
+                    raise IOError(f"Extraction incomplete: Required file type(s) {required_exts} not found in {out_dir}")
         except Exception as ex:
-            logging.error(f"❌ Failed to extract {zip_path}: {ex}")
+            logging.error(f"❌ Failed to extract {zip_path.name}: {ex}")
             raise
+
 
 
 def get_sa2_code_column(df):
@@ -639,18 +657,6 @@ def download_all_with_cache(sources: dict, download_dir: Path, cache_file: Path,
                    cache_file)  # logging.info(f"📦 Cache updated with {len(updated_cache_entries)} new file(s).")
 
 
-def extract_zip(filepath: Path, output_dir: Optional[Path] = None) -> Optional[Path]:
-    out_dir = output_dir or (BASE_DIRS["extracted"] / filepath.stem)
-    if out_dir.exists() and any(out_dir.iterdir()):
-        return out_dir
-    try:
-        with zipfile.ZipFile(filepath) as zf:
-            zf.extractall(out_dir)
-        logging.info(f"📂 Extracted: {filepath.name} to {out_dir}")
-        return out_dir
-    except Exception:
-        logging.exception(f"❌ Extraction failed: {filepath}")
-        return None
 
 
 def merge_solar_metrics_with_geojson(csv_path: str, geojson_path: str, output_path: str) -> None:
@@ -837,8 +843,13 @@ def convert_shapefile_to_geojson_batch(shp_file: Path, out_file: Path, chunk_siz
         f.write("\n]}")
 
 
-def convert_shapefiles_to_geojson(search_dir: Path, geojson_dir: Path, expected_outputs: set[str] = None,
-    chunk_size=100000, max_workers=10):
+def convert_shapefiles_to_geojson(
+    search_dir: Path,
+    geojson_dir: Path,
+    expected_outputs: set[str] = None,
+    chunk_size=100000,
+    max_workers=10,
+):
     # Defensive: Ensure chunk_size is scalar int
     if isinstance(chunk_size, list):
         chunk_size = chunk_size[0]
@@ -850,7 +861,6 @@ def convert_shapefiles_to_geojson(search_dir: Path, geojson_dir: Path, expected_
 
     # Find all .shp files
     shp_files = list(search_dir.rglob("*.shp"))
-
     if expected_outputs:
         shp_files = [f for f in shp_files if f.stem in expected_outputs]
     if not shp_files:
@@ -860,6 +870,10 @@ def convert_shapefiles_to_geojson(search_dir: Path, geojson_dir: Path, expected_
 
     def convert(shp_file: Path):
         out_file = geojson_dir / f"{shp_file.stem}.geojson"
+        # --- CACHE CHECK ---
+        if out_file.exists() and out_file.stat().st_size > 100:  # file exists and not empty
+            logging.info(f"⚡ Cached GeoJSON found, skipping conversion: {out_file.name}")
+            return
         try:
             gdf = gpd.read_file(shp_file)
             if len(gdf) > chunk_size:
@@ -872,8 +886,15 @@ def convert_shapefiles_to_geojson(search_dir: Path, geojson_dir: Path, expected_
             conversion_errors.append((shp_file, str(e)))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        list(tqdm(executor.map(convert, shp_files), total=len(shp_files), desc="Converting to GeoJSON", ncols=90,
-                  unit="file"))
+        list(
+            tqdm(
+                executor.map(convert, shp_files),
+                total=len(shp_files),
+                desc="Converting to GeoJSON",
+                ncols=90,
+                unit="file",
+            )
+        )
 
     if conversion_errors:
         logging.warning(f"⚠️ {len(conversion_errors)} shapefile(s) failed to convert.")
@@ -1079,12 +1100,23 @@ def generate_demographic_profile_sa1(config):
     extract_dir = config["extracted"] / "2021_GCP_all_for_AUS_short-header"
     output_csv = config["normalized"] / "sa1_demographics.csv"
     sa1_base = extract_dir / "2021 Census GCP All Geographies for AUS" / "SA1"
+    if not sa1_base.exists() or not list(sa1_base.glob("*")):
+        sa1_base = extract_dir / "2021 Census GCP All Geographies for AUS" / "SA1" / "AUS"
 
     def find_gxx_file(sa1_base, table_id):
-        matches = list(sa1_base.rglob(f"2021Census_{table_id}_AUST_SA1.csv"))
-        if not matches:
-            raise FileNotFoundError(f"❌ {table_id} not found under {sa1_base}")
-        return matches[0]
+        # Try direct match, then with suffixes (e.g., G36A, G36B)
+        patterns = [
+            f"2021Census_{table_id}_AUST_SA1.csv",
+            f"2021Census_{table_id}*_AUST_SA1.csv",
+        ]
+        for pattern in patterns:
+            matches = list(sa1_base.rglob(pattern))
+            if matches:
+                return matches[0]
+        # As fallback, list all available candidates
+        candidates = list(sa1_base.rglob("2021Census_*_AUST_SA1.csv"))
+        logging.error(f"Available SA1 census tables: {[f.name for f in candidates]}")
+        raise FileNotFoundError(f"❌ {table_id} not found under {sa1_base} (searched recursively)")
 
     # Use G36A instead of G36
     g36_path = find_gxx_file(sa1_base, "G36")
@@ -1739,8 +1771,7 @@ def run_pipeline_parallel(sources: dict, processing_steps: list, config: dict, m
     if config.get("xls_extensions"):
         ensure_xls_extensions(BASE_DIRS["downloads"], config["xls_extensions"])
 
-    if "zip_files" in config and config["zip_files"]:
-        extract_shapefile_zips(BASE_DIRS["downloads"], BASE_DIRS["extracted"], config["zip_files"])
+    extract_all_zip_archives(BASE_DIRS["downloads"], BASE_DIRS["extracted"], required_exts=None)
 
     completed = set()
     pending = set(processing_steps)
