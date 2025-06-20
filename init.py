@@ -24,8 +24,7 @@ from tqdm import tqdm
 logging.basicConfig(
     level=logging.INFO,
     format=" | %(asctime)s | %(levelname)s | %(message)s",
-    handlers=[logging.FileHandler("pipeline.log", mode="w"),
-              logging.StreamHandler()],
+    handlers=[logging.FileHandler("pipeline.log", mode="w"), logging.StreamHandler()],
 )
 
 
@@ -107,10 +106,9 @@ PIPELINE_CONFIG = {
     "convert_shapefiles": True,
     "attach_centroids": [
         {
-            "geojson_path": BASE_DIRS[
-                                "geojson"] / "SA2_2021_AUST_GDA2020.geojson",
+            "geojson_path": BASE_DIRS["geojson"] / "SA2_2021_AUST_GDA2020.geojson",
             "target_path": BASE_DIRS["normalized"]
-                           / "solar_installation_metrics_sa2.csv",
+            / "solar_installation_metrics_sa2.csv",
             "geojson_id_col": "SA2_CODE21",
             "target_id_col": "SA2_CODE_2021",
             "lat_col": "Latitude",
@@ -134,8 +132,7 @@ def attach_sa2_centroids_to_metrics(config):
     Updates and saves as 'solar_installation_metrics_with_seifa_sa2_with_centroids.csv'
     """
 
-    metrics_csv = config[
-                      "normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
+    metrics_csv = config["normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
     geojson_path = config["geojson"] / "SA2_2021_AUST_GDA2020.geojson"
     output_csv = (
         config["normalized"]
@@ -148,12 +145,12 @@ def attach_sa2_centroids_to_metrics(config):
     metrics["SA2_CODE_2021"] = clean_code_series(metrics["SA2_CODE_2021"], 9)
     gdf["SA2_CODE_2021"] = clean_code_series(gdf["SA2_CODE21"], 9)
 
-    # Reproject to WGS84 for centroid calculation if necessary
-    if gdf.crs is None or not gdf.crs.is_geographic:
-        gdf = gdf.to_crs(epsg=4326)
-    gdf["centroid"] = gdf.geometry.centroid
-    gdf["Latitude"] = gdf["centroid"].y.round(6)
-    gdf["Longitude"] = gdf["centroid"].x.round(6)
+    # --- FIX: Use projected CRS for centroids ---
+    projected = gdf.to_crs(epsg=3577)
+    projected["centroid"] = projected.geometry.centroid
+    centroids_wgs = projected.set_geometry("centroid").to_crs(epsg=4326)
+    gdf["Latitude"] = centroids_wgs.geometry.y.round(6)
+    gdf["Longitude"] = centroids_wgs.geometry.x.round(6)
 
     centroids = gdf[["SA2_CODE_2021", "Latitude", "Longitude"]].copy()
 
@@ -167,8 +164,7 @@ def attach_sa2_centroids_to_metrics(config):
     # Uniqueness & diagnostics
     merged = ensure_unique(merged, "SA2_CODE_2021", "metrics+centroids")
     write_table(
-        output_csv, merged, join_key="SA2_CODE_2021",
-        pre_merge_name="metrics+centroids"
+        output_csv, merged, join_key="SA2_CODE_2021", pre_merge_name="metrics+centroids"
     )
     logging.info(f"✅ Centroids attached and written to: {output_csv.resolve()}")
     return output_csv
@@ -296,8 +292,7 @@ def extract_zip_safe(zip_path: Path, out_dir: Path, required_exts=None):
         if required_exts and not is_extracted(out_dir, required_exts):
             logging.warning(f"❌ Extraction may be incomplete: {zip_path}")
             return False, zip_path.name, time.perf_counter() - t0
-        logging.info(
-            f"🗜️ Extracted {zip_path.name} in {time.perf_counter() - t0:.2f} s")
+        logging.info(f"🗜️ Extracted {zip_path.name} in {time.perf_counter() - t0:.2f} s")
         return True, zip_path.name, time.perf_counter() - t0
     except Exception as ex:
         logging.error(f"❌ Failed to extract {zip_path}: {ex}")
@@ -368,8 +363,7 @@ def generate_normalized_demographic_allocation(config):
     df = pd.read_excel(sa2_file, dtype=str)
     # Enforce uniqueness by join key before writing
     df = ensure_unique(df, "SA2_CODE_2021", "alloc")
-    write_table(output_csv, df, join_key="SA2_CODE_2021",
-                pre_merge_name="alloc")
+    write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="alloc")
 
 
 def download_all_sources(config):
@@ -377,8 +371,7 @@ def download_all_sources(config):
 
 
 def extract_mb_population_from_counts_xlsx(config, min_population=1):
-    mb_counts_path = config[
-                         "downloads"] / "Mesh%20Block%20Counts%2C%202021.xlsx"
+    mb_counts_path = config["downloads"] / "Mesh%20Block%20Counts%2C%202021.xlsx"
     output_csv = config["normalized"] / "mb_population.csv"
 
     if not mb_counts_path.exists():
@@ -398,12 +391,10 @@ def extract_mb_population_from_counts_xlsx(config, min_population=1):
         }
     )
     df_counts["MB_POP"] = (
-        pd.to_numeric(df_counts["MB_POP"], errors="coerce").fillna(0).astype(
-            int)
+        pd.to_numeric(df_counts["MB_POP"], errors="coerce").fillna(0).astype(int)
     )
     df_counts["MB_DWELLINGS"] = (
-        pd.to_numeric(df_counts["MB_DWELLINGS"], errors="coerce").fillna(
-            0).astype(int)
+        pd.to_numeric(df_counts["MB_DWELLINGS"], errors="coerce").fillna(0).astype(int)
     )
     df_counts = df_counts[df_counts["MB_POP"] >= min_population]
     df_counts.to_csv(output_csv, index=False)
@@ -431,8 +422,7 @@ def add_mb_centroids_to_population(config):
     output_csv = config["normalized"] / "mb_population_with_centroids.csv"
 
     if not mb_geojson.exists() or not pop_path.exists():
-        raise FileNotFoundError(
-            "Required input missing for centroid calculation.")
+        raise FileNotFoundError("Required input missing for centroid calculation.")
 
     mb_gdf = gpd.read_file(mb_geojson)
     mb_pop = pd.read_csv(pop_path, dtype={"MB_CODE_2021": str})
@@ -445,8 +435,7 @@ def add_mb_centroids_to_population(config):
 
     # Compute centroids in projected CRS, reproject to WGS84 for output
     centroids_proj = mb_gdf_proj.geometry.centroid
-    centroids_wgs = gpd.GeoSeries(centroids_proj, crs="EPSG:3577").to_crs(
-        epsg=4326)
+    centroids_wgs = gpd.GeoSeries(centroids_proj, crs="EPSG:3577").to_crs(epsg=4326)
 
     mb_gdf["Longitude"] = centroids_wgs.x.round(6)
     mb_gdf["Latitude"] = centroids_wgs.y.round(6)
@@ -485,8 +474,7 @@ def meshblock_crosswalk_step(config):
         poa = pd.read_excel(poa_path, dtype=str)
         poa.columns = [c.strip().upper() for c in poa.columns]
         mb = mb.merge(
-            poa[["MB_CODE_2021", "POA_CODE_2021"]], on="MB_CODE_2021",
-            how="left"
+            poa[["MB_CODE_2021", "POA_CODE_2021"]], on="MB_CODE_2021", how="left"
         )
 
     # --- Attach LGA ---
@@ -494,8 +482,7 @@ def meshblock_crosswalk_step(config):
         lga = pd.read_excel(lga_path, dtype=str)
         lga.columns = [c.strip().upper() for c in lga.columns]
         mb = mb.merge(
-            lga[["MB_CODE_2021", "LGA_CODE_2021"]], on="MB_CODE_2021",
-            how="left"
+            lga[["MB_CODE_2021", "LGA_CODE_2021"]], on="MB_CODE_2021", how="left"
         )
 
     # --- Attach SAL ---
@@ -540,7 +527,7 @@ def convert_shapefile_to_geojson_batch(
         total_len = len(gdf)
         first_feature = True
         for chunk_start in range(0, total_len, chunk_size):
-            chunk = gdf.iloc[chunk_start: chunk_start + chunk_size].copy()
+            chunk = gdf.iloc[chunk_start : chunk_start + chunk_size].copy()
             # Defensive: set CRS for each chunk
             if chunk.crs is None:
                 chunk = chunk.set_crs("EPSG:4326")
@@ -617,8 +604,7 @@ def convert_shapefiles_to_geojson(
             )
             conversion_errors.append((shp_file, str(e)))
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=max_workers) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         list(
             tqdm(
                 executor.map(convert, shp_files),
@@ -630,8 +616,7 @@ def convert_shapefiles_to_geojson(
         )
 
     if conversion_errors:
-        logging.warning(
-            f"⚠️ {len(conversion_errors)} shapefile(s) failed to convert.")
+        logging.warning(f"⚠️ {len(conversion_errors)} shapefile(s) failed to convert.")
 
 
 def download_all(
@@ -670,8 +655,7 @@ def download_all(
 
     # Add progress bar here
     total = len(tasks)
-    with tqdm(total=total, desc="Downloading files", ncols=90,
-              unit="file") as pbar:
+    with tqdm(total=total, desc="Downloading files", ncols=90, unit="file") as pbar:
         for i, (label, url, filename) in enumerate(tasks, start=1):
             for attempt in range(1, max_retries + 1):
                 try:
@@ -680,10 +664,8 @@ def download_all(
                     with open(filename, "wb") as f:
                         for chunk in response.iter_content(chunk_size=8192):
                             f.write(chunk)
-                    if filename.suffix.lower() == ".zip" and not is_valid_zip(
-                        filename):
-                        raise IOError(
-                            "Downloaded ZIP is corrupt or incomplete.")
+                    if filename.suffix.lower() == ".zip" and not is_valid_zip(filename):
+                        raise IOError("Downloaded ZIP is corrupt or incomplete.")
                     break
                 except Exception as e:
                     logging.info(
@@ -754,8 +736,7 @@ def load_excel_with_postcode_col(
 
 # -------------------------------------------------------------------
 # Util: Standardized Table Write with Diagnostics
-def write_table(filepath, df, filetype="csv", join_key=None,
-    pre_merge_name=None):
+def write_table(filepath, df, filetype="csv", join_key=None, pre_merge_name=None):
     dirpath = os.path.dirname(filepath)
     tempname = None
     # Diagnostics: enforce uniqueness before save if join_key provided
@@ -789,8 +770,7 @@ def write_table(filepath, df, filetype="csv", join_key=None,
     except Exception as e:
         if tempname and os.path.exists(tempname):
             os.unlink(tempname)
-        logging.error(
-            f"❌ Failed to write {filepath}: {e}\n{traceback.format_exc()}")
+        logging.error(f"❌ Failed to write {filepath}: {e}\n{traceback.format_exc()}")
     if join_key:
         logging.info(
             f"📝 {filepath}: {join_key} unique values: {df[join_key].nunique()}, Rows: {len(df)}"
@@ -822,8 +802,7 @@ def ensure_unique(df, key, name):
     return df
 
 
-def merge_unique(left, right, on, left_name, right_name, result_name,
-    how="left"):
+def merge_unique(left, right, on, left_name, right_name, result_name, how="left"):
     left = ensure_unique(left, on, left_name)
     right = ensure_unique(right, on, right_name)
     merged = left.merge(right, on=on, how=how)
@@ -841,10 +820,8 @@ def merge_unique(left, right, on, left_name, right_name, result_name,
 
 # -------------------------------------------------------------------
 # Patch for all merge operations: always deduplicate and diagnose
-def merge_and_log(left, right, on, left_name, right_name, result_name,
-    how="left"):
-    merged = merge_unique(left, right, on, left_name, right_name, result_name,
-                          how=how)
+def merge_and_log(left, right, on, left_name, right_name, result_name, how="left"):
+    merged = merge_unique(left, right, on, left_name, right_name, result_name, how=how)
     if "Population" in merged.columns:
         logging.info(
             f"📝 {result_name}: Population sum: {merged['Population'].astype(float).sum():,.0f}"
@@ -862,8 +839,7 @@ def merge_and_log(left, right, on, left_name, right_name, result_name,
 
 def meshblock_crosswalk(
     config,
-    required_geos=["SA2_CODE_2021", "POA_CODE_2021", "LGA_CODE_2021",
-                   "SAL_CODE_2021"],
+    required_geos=["SA2_CODE_2021", "POA_CODE_2021", "LGA_CODE_2021", "SAL_CODE_2021"],
 ):
     mb_path = config["downloads"] / "MB_2021_AUST.xlsx"
     check_file_exists(mb_path, context="meshblock_crosswalk")
@@ -878,8 +854,7 @@ def meshblock_crosswalk(
         poa_df.columns = [c.strip().upper() for c in poa_df.columns]
         if {"MB_CODE_2021", "POA_CODE_2021"}.issubset(poa_df.columns):
             df = df.merge(
-                poa_df[["MB_CODE_2021", "POA_CODE_2021"]], on="MB_CODE_2021",
-                how="left"
+                poa_df[["MB_CODE_2021", "POA_CODE_2021"]], on="MB_CODE_2021", how="left"
             )
             patched = True
         else:
@@ -891,8 +866,7 @@ def meshblock_crosswalk(
         lga_df.columns = [c.strip().upper() for c in lga_df.columns]
         if {"MB_CODE_2021", "LGA_CODE_2021"}.issubset(lga_df.columns):
             df = df.merge(
-                lga_df[["MB_CODE_2021", "LGA_CODE_2021"]], on="MB_CODE_2021",
-                how="left"
+                lga_df[["MB_CODE_2021", "LGA_CODE_2021"]], on="MB_CODE_2021", how="left"
             )
             patched = True
         else:
@@ -970,8 +944,7 @@ def generate_postcode_sa2_allocation(config):
     )
 
     # --- Remove meshblocks without valid POA or SA2 codes ---
-    merged = merged[
-        merged["POA_CODE_2021"].notna() & merged["SA2_CODE_2021"].notna()]
+    merged = merged[merged["POA_CODE_2021"].notna() & merged["SA2_CODE_2021"].notna()]
     merged["POA_CODE_2021"] = merged["POA_CODE_2021"].astype(str).str.zfill(4)
     # merged["SA2_CODE_2021"] = merged["SA2_CODE_2021"].astype(str).str.zfill(9)
     merged["SA2_CODE_2021"] = clean_code_series(merged["SA2_CODE_2021"], 9)
@@ -990,13 +963,11 @@ def generate_postcode_sa2_allocation(config):
 
     # --- Merge to compute allocation fraction ---
     alloc = count_df.merge(poa_totals, on="POA_CODE_2021")
-    alloc["allocation_fraction"] = alloc["meshblock_count"] / alloc[
-        "total_meshblocks"]
+    alloc["allocation_fraction"] = alloc["meshblock_count"] / alloc["total_meshblocks"]
 
     # --- Defensive: drop zero-fraction and normalize ---
     alloc = alloc[alloc["allocation_fraction"] > 0]
-    alloc = alloc[
-        ["POA_CODE_2021", "SA2_CODE_2021", "allocation_fraction"]].copy()
+    alloc = alloc[["POA_CODE_2021", "SA2_CODE_2021", "allocation_fraction"]].copy()
     alloc = alloc.rename(
         columns={"POA_CODE_2021": "POSTCODE"}
     )  # For compatibility with rest of pipeline
@@ -1005,9 +976,9 @@ def generate_postcode_sa2_allocation(config):
     total_rows = len(alloc)
     if (
         not alloc.groupby("POSTCODE")["allocation_fraction"]
-            .sum()
-            .between(0.99, 1.01)
-            .all()
+        .sum()
+        .between(0.99, 1.01)
+        .all()
     ):
         failed = alloc.groupby("POSTCODE")["allocation_fraction"].sum()
         failed = failed[(failed < 0.99) | (failed > 1.01)]
@@ -1018,8 +989,7 @@ def generate_postcode_sa2_allocation(config):
         f"✅ postcode_sa2_allocation.csv generated: {output_csv} ({total_rows} rows)"
     )
     alloc = ensure_unique(alloc, "SA2_CODE_2021", "alloc")
-    write_table(output_csv, alloc, join_key="SA2_CODE_2021",
-                pre_merge_name="alloc")
+    write_table(output_csv, alloc, join_key="SA2_CODE_2021", pre_merge_name="alloc")
     return output_csv
 
 
@@ -1029,23 +999,19 @@ def add_lga_crosswalk_to_allocations(config):
     lga_alloc_path = config["downloads"] / "LGA_2021_AUST.xlsx"
     output_path = config["normalized"] / "sa2_allocations.csv"
 
-    def validate_excel_file(path, context="", min_bytes=1024,
-        must_have_sheets=None):
+    def validate_excel_file(path, context="", min_bytes=1024, must_have_sheets=None):
         """Check file exists, is a valid Excel, and optionally has required sheets."""
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"[{context}] File not found: {path}")
         if path.stat().st_size < min_bytes:
-            raise IOError(
-                f"[{context}] File too small or likely incomplete: {path}")
+            raise IOError(f"[{context}] File too small or likely incomplete: {path}")
         try:
             xl = pd.ExcelFile(path)
             if must_have_sheets:
-                missing = [s for s in must_have_sheets if
-                           s not in xl.sheet_names]
+                missing = [s for s in must_have_sheets if s not in xl.sheet_names]
                 if missing:
-                    raise ValueError(
-                        f"[{context}] Missing required sheets: {missing}")
+                    raise ValueError(f"[{context}] Missing required sheets: {missing}")
             xl.close()
         except Exception as e:
             raise IOError(f"[{context}] Cannot read Excel: {path}\n{e}")
@@ -1103,8 +1069,7 @@ def add_lga_crosswalk_to_allocations(config):
 
     sa2_alloc = ensure_unique(sa2_alloc, "SA2_CODE_2021", "alloc+LGA")
     write_table(
-        output_path, sa2_alloc, join_key="SA2_CODE_2021",
-        pre_merge_name="alloc+LGA"
+        output_path, sa2_alloc, join_key="SA2_CODE_2021", pre_merge_name="alloc+LGA"
     )
     return output_path
 
@@ -1128,8 +1093,7 @@ def join_seifa_metrics(
     join_key_seifa = get_sa2_code_column(seifa_df)
 
     if seifa_value_cols is None:
-        seifa_value_cols = [col for col in seifa_df.columns if
-                            col != join_key_seifa]
+        seifa_value_cols = [col for col in seifa_df.columns if col != join_key_seifa]
 
     enriched = pd.merge(
         main_df,
@@ -1180,8 +1144,7 @@ def generate_seifa_sa2_2021(config):
     df = df[df["SA2_CODE_2021"].notnull()]
     df = df.drop(columns=["SA2_NAME"])
     df = ensure_unique(df, "SA2_CODE_2021", "seifa")
-    write_table(output_csv, df, join_key="SA2_CODE_2021",
-                pre_merge_name="seifa")
+    write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="seifa")
     logging.info(f"✅ SA2 SEIFA parsed and corrected: {output_csv} ({len(df)})")
     return df
 
@@ -1202,8 +1165,7 @@ def merge_solar_metrics_with_geojson(csv_path, geojson_path, output_path):
         if "SA1_CODE21" in geo_df.columns
         else geo_df.iloc[:, 0].astype(str).str.zfill(11)
     )
-    solar_df["SA1_CODE_2021"] = solar_df["SA1_CODE_2021"].astype(str).str.zfill(
-        11)
+    solar_df["SA1_CODE_2021"] = solar_df["SA1_CODE_2021"].astype(str).str.zfill(11)
 
     merged = geo_df.merge(solar_df, on="SA1_CODE_2021", how="left")
 
@@ -1263,8 +1225,7 @@ def spatial_point_in_polygon_join(mb_csv_path, sal_geojson_path, out_csv_path):
         mb_df = mb_df.dropna(subset=["Longitude", "Latitude"])
         mb_gdf = gpd.GeoDataFrame(
             mb_df,
-            geometry=[Point(xy) for xy in
-                      zip(mb_df["Longitude"], mb_df["Latitude"])],
+            geometry=[Point(xy) for xy in zip(mb_df["Longitude"], mb_df["Latitude"])],
             crs="EPSG:4326",
         )
         mb_code_col = "MB_CODE_2021" if "MB_CODE_2021" in mb_df.columns else "MB_CODE21"
@@ -1278,10 +1239,8 @@ def spatial_point_in_polygon_join(mb_csv_path, sal_geojson_path, out_csv_path):
 
     # --- Load SAL polygons ---
     sal_gdf = gpd.read_file(sal_geojson_path)
-    sal_code_col = next((col for col in sal_gdf.columns if "SAL_CODE" in col),
-                        None)
-    sal_name_col = next((col for col in sal_gdf.columns if "SAL_NAME" in col),
-                        None)
+    sal_code_col = next((col for col in sal_gdf.columns if "SAL_CODE" in col), None)
+    sal_name_col = next((col for col in sal_gdf.columns if "SAL_NAME" in col), None)
     if not sal_code_col or not sal_name_col:
         raise Exception("❌ SAL code/name columns not found!")
 
@@ -1337,13 +1296,11 @@ def patch_mb_allocations_with_sal(config):
     if "POA_CODE_2021" not in mb_df.columns:
         poa_path = config["downloads"] / "POA_2021_AUST.xlsx"
         if not poa_path.exists():
-            raise FileNotFoundError(
-                f"Required {poa_path} for POA patch is missing.")
+            raise FileNotFoundError(f"Required {poa_path} for POA patch is missing.")
         poa_df = pd.read_excel(poa_path, dtype=str)
         poa_df.columns = [c.strip().upper() for c in poa_df.columns]
         if {"MB_CODE_2021", "POA_CODE_2021"}.issubset(poa_df.columns):
-            poa_map = poa_df[
-                ["MB_CODE_2021", "POA_CODE_2021"]].drop_duplicates()
+            poa_map = poa_df[["MB_CODE_2021", "POA_CODE_2021"]].drop_duplicates()
             mb_df = mb_df.merge(poa_map, on="MB_CODE_2021", how="left")
         else:
             raise KeyError(
@@ -1354,13 +1311,11 @@ def patch_mb_allocations_with_sal(config):
     if "LGA_CODE_2021" not in mb_df.columns:
         lga_path = config["downloads"] / "LGA_2021_AUST.xlsx"
         if not lga_path.exists():
-            raise FileNotFoundError(
-                f"Required {lga_path} for LGA patch is missing.")
+            raise FileNotFoundError(f"Required {lga_path} for LGA patch is missing.")
         lga_df = pd.read_excel(lga_path, dtype=str)
         lga_df.columns = [c.strip().upper() for c in lga_df.columns]
         if {"MB_CODE_2021", "LGA_CODE_2021"}.issubset(lga_df.columns):
-            lga_map = lga_df[
-                ["MB_CODE_2021", "LGA_CODE_2021"]].drop_duplicates()
+            lga_map = lga_df[["MB_CODE_2021", "LGA_CODE_2021"]].drop_duplicates()
             mb_df = mb_df.merge(lga_map, on="MB_CODE_2021", how="left")
         else:
             raise KeyError(
@@ -1376,12 +1331,10 @@ def patch_mb_allocations_with_sal(config):
             )
         sal_df = pd.read_csv(mb_sal_lookup, dtype=str)
         attach_cols = [
-            col for col in ["SAL_CODE_2021", "SAL_NAME_2021"] if
-            col in sal_df.columns
+            col for col in ["SAL_CODE_2021", "SAL_NAME_2021"] if col in sal_df.columns
         ]
         mb_df = mb_df.merge(
-            sal_df[["MB_CODE_2021"] + attach_cols], on="MB_CODE_2021",
-            how="left"
+            sal_df[["MB_CODE_2021"] + attach_cols], on="MB_CODE_2021", how="left"
         )
 
     # Write back (overwrite) the allocation file
@@ -1395,8 +1348,7 @@ def integrate_sa2_seifa_to_sa2(config):
     seifa_path = config["normalized"] / "seifa_sa2_2021.csv"
     metrics_path = config["normalized"] / "solar_installation_metrics_sa2.csv"
     alloc_path = config["normalized"] / "sa2_allocations.csv"
-    output_path = config[
-                      "normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
+    output_path = config["normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
     # Read all, enforce unique
     seifa = pd.read_csv(seifa_path, dtype=str)
     metrics = pd.read_csv(metrics_path, dtype=str)
@@ -1408,8 +1360,7 @@ def integrate_sa2_seifa_to_sa2(config):
         alloc, metrics, "SA2_CODE_2021", "alloc", "metrics", "alloc+metrics"
     )
     merged = merge_and_log(
-        merged, seifa, "SA2_CODE_2021", "alloc+metrics", "seifa",
-        "alloc+metrics+seifa"
+        merged, seifa, "SA2_CODE_2021", "alloc+metrics", "seifa", "alloc+metrics+seifa"
     )
     # Collapse population columns
     pop_cols = [c for c in merged.columns if c.lower().startswith("population")]
@@ -1419,13 +1370,11 @@ def integrate_sa2_seifa_to_sa2(config):
         and "Population_y" in pop_cols
     ):
         merged["Population"] = (
-            pd.to_numeric(merged["Population_x"], errors="coerce").fillna(
-                0).astype(int)
+            pd.to_numeric(merged["Population_x"], errors="coerce").fillna(0).astype(int)
         )
         merged.drop(["Population_x", "Population_y"], axis=1, inplace=True)
     # Remove residual _x/_y
-    drop_cols = [c for c in merged.columns if
-                 c.endswith("_x") or c.endswith("_y")]
+    drop_cols = [c for c in merged.columns if c.endswith("_x") or c.endswith("_y")]
     if drop_cols:
         merged.drop(drop_cols, axis=1, inplace=True)
     # Compose columns for final output
@@ -1477,8 +1426,7 @@ def generate_demographic_profile_sa2(config):
             if matches:
                 return matches[0]
         candidates = list(base.rglob("2021Census_*_AUST_SA2.csv"))
-        logging.error(
-            f"Available SA2 census tables: {[f.name for f in candidates]}")
+        logging.error(f"Available SA2 census tables: {[f.name for f in candidates]}")
         raise FileNotFoundError(
             f"❌ {table_id} not found under {base} (searched recursively)"
         )
@@ -1490,8 +1438,7 @@ def generate_demographic_profile_sa2(config):
         total_keys=("Persons", "Total", "All", "", None, np.nan),
     ):
         # Remove all rows with breakdowns except for "total"/"persons"
-        breakdown_cols = [c for c in df.columns if
-                          c not in (code_col, value_col)]
+        breakdown_cols = [c for c in df.columns if c not in (code_col, value_col)]
         result = df.copy()
         for col in breakdown_cols:
             result = result[result[col].isin(total_keys)]
@@ -1507,11 +1454,9 @@ def generate_demographic_profile_sa2(config):
                 f"SA2: {n_dupes} duplicate {code_col}s after canonicalization (showing up to 5): {dupe_codes[:5]}"
             )
             result = result.drop_duplicates(subset=[code_col])
-        assert result[
-            code_col].is_unique, f"Not unique after filtering {code_col}"
+        assert result[code_col].is_unique, f"Not unique after filtering {code_col}"
         result[value_col] = (
-            pd.to_numeric(result[value_col], errors="coerce").fillna(0).astype(
-                int)
+            pd.to_numeric(result[value_col], errors="coerce").fillna(0).astype(int)
         )
         return result[[code_col, value_col]]
 
@@ -1526,8 +1471,7 @@ def generate_demographic_profile_sa2(config):
     }
     for old_col, new_col in dwelling_cols.items():
         g36_df[new_col] = (
-            pd.to_numeric(g36_df[old_col], errors="coerce").fillna(0).astype(
-                int)
+            pd.to_numeric(g36_df[old_col], errors="coerce").fillna(0).astype(int)
         )
     # Canonicalize to just one row per SA2
     dwelling_df = canonicalize_totals(
@@ -1545,8 +1489,7 @@ def generate_demographic_profile_sa2(config):
         "SA2_CODE_2021",
         "Unoccupied_Private_Dwellings",
     )
-    dwelling_df = dwelling_df.merge(occ_df, on="SA2_CODE_2021",
-                                    how="left").merge(
+    dwelling_df = dwelling_df.merge(occ_df, on="SA2_CODE_2021", how="left").merge(
         unocc_df, on="SA2_CODE_2021", how="left"
     )
     dwelling_df["Dwelling_Count"] = dwelling_df["Total_Private_Dwellings"]
@@ -1561,18 +1504,15 @@ def generate_demographic_profile_sa2(config):
     pop_df = pop_df.rename(columns={"Tot_P_P": "Population"})
 
     # --- Merge ---
-    merged = pd.merge(pop_df, dwelling_df, on="SA2_CODE_2021",
-                      how="outer").fillna(0)
+    merged = pd.merge(pop_df, dwelling_df, on="SA2_CODE_2021", how="outer").fillna(0)
     merged["Population"] = merged["Population"].astype(int)
-    merged["Occupied_Private_Dwellings"] = merged[
-        "Occupied_Private_Dwellings"].astype(
+    merged["Occupied_Private_Dwellings"] = merged["Occupied_Private_Dwellings"].astype(
         int
     )
     merged["Unoccupied_Private_Dwellings"] = merged[
         "Unoccupied_Private_Dwellings"
     ].astype(int)
-    merged["Total_Private_Dwellings"] = merged[
-        "Total_Private_Dwellings"].astype(int)
+    merged["Total_Private_Dwellings"] = merged["Total_Private_Dwellings"].astype(int)
     merged["Dwelling_Count"] = merged["Dwelling_Count"].astype(int)
 
     export_cols = [
@@ -1597,8 +1537,7 @@ def generate_demographic_profile_sa2(config):
 
     merged = ensure_unique(merged, "SA2_CODE_2021", "demographics")
     write_table(
-        output_csv, merged, join_key="SA2_CODE_2021",
-        pre_merge_name="demographics"
+        output_csv, merged, join_key="SA2_CODE_2021", pre_merge_name="demographics"
     )
     logging.info(f"✅ SA2 demographic profile written: {output_csv.resolve()}")
 
@@ -1613,8 +1552,7 @@ def generate_sres_sa2_installations(config):
     """
 
     sres_xls = (
-        config[
-            "downloads"] / "sres-postcode-data-installations-2011-to-present.xls"
+        config["downloads"] / "sres-postcode-data-installations-2011-to-present.xls"
     )
 
     # ---- Robust loader for SRES file in wide format ----
@@ -1647,8 +1585,7 @@ def generate_sres_sa2_installations(config):
     sres_df[postcode_col] = sres_df[postcode_col].astype(str).str.zfill(4)
     sres_df = sres_df[sres_df[postcode_col].str.match(r"^\d{4}$")].copy()
     sres_postcodes = set(sres_df[postcode_col].unique())
-    logging.info(
-        f"SRES unique postcodes: {len(sres_postcodes)}, rows: {len(sres_df)}")
+    logging.info(f"SRES unique postcodes: {len(sres_postcodes)}, rows: {len(sres_df)}")
 
     # ---- Find installation columns and sum to annual total ----
     install_col_re = re.compile(
@@ -1678,8 +1615,7 @@ def generate_sres_sa2_installations(config):
         config["normalized"] / "postcode_sa2_allocation.csv", dtype=str
     )
     crosswalk["POSTCODE"] = crosswalk["POSTCODE"].astype(str).str.zfill(4)
-    crosswalk["SA2_CODE_2021"] = crosswalk["SA2_CODE_2021"].astype(
-        str).str.zfill(9)
+    crosswalk["SA2_CODE_2021"] = crosswalk["SA2_CODE_2021"].astype(str).str.zfill(9)
     crosswalk["allocation_fraction"] = pd.to_numeric(
         crosswalk["allocation_fraction"], errors="coerce"
     ).fillna(1.0)
@@ -1689,8 +1625,7 @@ def generate_sres_sa2_installations(config):
     manual_path = config["normalized"] / "manual_postcode_sa2_allocation.csv"
     if manual_path.exists():
         manual = pd.read_csv(manual_path, dtype=str)
-        manual = manual.rename(
-            columns={col: col.strip() for col in manual.columns})
+        manual = manual.rename(columns={col: col.strip() for col in manual.columns})
         manual = manual[manual["SA2_CODE_2021"].notnull()]
         manual["POSTCODE"] = manual["POSTCODE"].astype(str).str.zfill(4)
 
@@ -1702,12 +1637,10 @@ def generate_sres_sa2_installations(config):
         patch_postcodes = set(manual["POSTCODE"].unique())
         crosswalk = crosswalk[~crosswalk["POSTCODE"].isin(patch_postcodes)]
         crosswalk = pd.concat(
-            [crosswalk,
-             manual[["POSTCODE", "SA2_CODE_2021", "allocation_fraction"]]],
+            [crosswalk, manual[["POSTCODE", "SA2_CODE_2021", "allocation_fraction"]]],
             ignore_index=True,
         )
-        crosswalk = crosswalk.drop_duplicates(
-            subset=["POSTCODE", "SA2_CODE_2021"])
+        crosswalk = crosswalk.drop_duplicates(subset=["POSTCODE", "SA2_CODE_2021"])
         logging.info(
             f"✅ Patched crosswalk with {len(manual)} manual postcode→SA2 allocations."
         )
@@ -1777,14 +1710,12 @@ def generate_sres_sa2_installations(config):
         unalloc_summary["Small_Solar_Installations"] = (
             unalloc_summary["Small_Solar_Installations"].round().astype(int)
         )
-        sa2_installs = pd.concat([sa2_installs, unalloc_summary],
-                                 ignore_index=True)
+        sa2_installs = pd.concat([sa2_installs, unalloc_summary], ignore_index=True)
 
     # ---- Output unmapped postcodes for audit ----
     unmappable_csv = config["normalized"] / "sres_unmapped_postcodes.csv"
     if not unalloc_df.empty:
-        unalloc_pc_df = unalloc_df[
-            ["POSTCODE", "Small_Solar_Installations"]].copy()
+        unalloc_pc_df = unalloc_df[["POSTCODE", "Small_Solar_Installations"]].copy()
         unalloc_pc_df = unalloc_pc_df.groupby("POSTCODE", as_index=False)[
             "Small_Solar_Installations"
         ].sum()
@@ -1803,8 +1734,7 @@ def generate_sres_sa2_installations(config):
     mapped_total = sa2_installs[sa2_installs["SA2_CODE_2021"] != "Unallocated"][
         "Small_Solar_Installations"
     ].sum()
-    unallocated_total = \
-    sa2_installs[sa2_installs["SA2_CODE_2021"] == "Unallocated"][
+    unallocated_total = sa2_installs[sa2_installs["SA2_CODE_2021"] == "Unallocated"][
         "Small_Solar_Installations"
     ].sum()
     logging.info(f"📝 SRES mapped installs (SA2): {mapped_total:,}")
@@ -1822,8 +1752,7 @@ def generate_sres_sa2_installations(config):
 
     # ---- Output combined SA2 totals to CSV ----
     output_csv = config["normalized"] / "solar_installation_totals_sa2.csv"
-    sa2_installs = sa2_installs.sort_values("SA2_CODE_2021").reset_index(
-        drop=True)
+    sa2_installs = sa2_installs.sort_values("SA2_CODE_2021").reset_index(drop=True)
     sa2_installs.to_csv(output_csv, index=False)
     logging.info(
         f"✅ SA2 SRES solar installs (with unallocated) written: {output_csv} (rows: {len(sa2_installs)})"
@@ -1831,15 +1760,13 @@ def generate_sres_sa2_installations(config):
 
     # ---- Reload canonical CSV for downstream logic ----
     canonical_sa2 = pd.read_csv(
-        output_csv,
-        dtype={"SA2_CODE_2021": str, "Small_Solar_Installations": int}
+        output_csv, dtype={"SA2_CODE_2021": str, "Small_Solar_Installations": int}
     )
     canonical_sa2["SA2_CODE_2021"] = (
         canonical_sa2["SA2_CODE_2021"].astype(str).str.zfill(9)
     )
     canonical_sa2["Small_Solar_Installations"] = (
-        pd.to_numeric(canonical_sa2["Small_Solar_Installations"],
-                      errors="coerce")
+        pd.to_numeric(canonical_sa2["Small_Solar_Installations"], errors="coerce")
         .fillna(0)
         .astype(int)
     )
@@ -1852,11 +1779,9 @@ def generate_sres_sa2_installations_time_series(config):
     Output: solar_installation_time_series_sa2.csv
     """
     sa1_ts = pd.read_csv(
-        config["normalized"] / "solar_installation_time_series_sa1.csv",
-        dtype=str
+        config["normalized"] / "solar_installation_time_series_sa1.csv", dtype=str
     )
-    sa1_to_sa2 = \
-    pd.read_excel(config["downloads"] / "SA1_2021_AUST.xlsx", dtype=str)[
+    sa1_to_sa2 = pd.read_excel(config["downloads"] / "SA1_2021_AUST.xlsx", dtype=str)[
         ["SA1_CODE_2021", "SA2_CODE_2021"]
     ]
 
@@ -1870,17 +1795,14 @@ def generate_sres_sa2_installations_time_series(config):
     sa1_ts = sa1_ts[sa1_ts["Year"].notnull()]
     sa1_ts["Year"] = sa1_ts["Year"].astype(int)
 
-    sa1_to_sa2["SA1_CODE_2021"] = sa1_to_sa2["SA1_CODE_2021"].astype(
-        str).str.zfill(11)
-    sa1_to_sa2["SA2_CODE_2021"] = sa1_to_sa2["SA2_CODE_2021"].astype(
-        str).str.zfill(9)
+    sa1_to_sa2["SA1_CODE_2021"] = sa1_to_sa2["SA1_CODE_2021"].astype(str).str.zfill(11)
+    sa1_to_sa2["SA2_CODE_2021"] = sa1_to_sa2["SA2_CODE_2021"].astype(str).str.zfill(9)
 
     merged = sa1_ts.merge(sa1_to_sa2, on="SA1_CODE_2021", how="left")
 
     unresolved = merged[merged["SA2_CODE_2021"] == "Unresolved"]
     if not unresolved.empty:
-        unresolved_out = config[
-                             "normalized"] / "unresolved_postcode_installations.csv"
+        unresolved_out = config["normalized"] / "unresolved_postcode_installations.csv"
         unresolved.to_csv(unresolved_out, index=False)
         logging.warning(
             f"⚠️ {len(unresolved)} postcode installs could not be allocated to an SA2 (see {unresolved_out})"
@@ -1909,15 +1831,13 @@ def generate_metrics_table_sa2(config):
     alloc = ensure_unique(alloc, join_id, "alloc")
     merged = merge_and_log(alloc, demo, join_id, "alloc", "demo", "alloc+demo")
     merged = merge_and_log(
-        merged, installs, join_id, "alloc+demo", "installs",
-        "alloc+demo+installs"
+        merged, installs, join_id, "alloc+demo", "installs", "alloc+demo+installs"
     )
 
     # Collapse population columns if needed
     if "Population_x" in merged and "Population_y" in merged:
         merged["Population"] = (
-            pd.to_numeric(merged["Population_x"], errors="coerce").fillna(
-                0).astype(int)
+            pd.to_numeric(merged["Population_x"], errors="coerce").fillna(0).astype(int)
         )
         merged.drop(["Population_x", "Population_y"], axis=1, inplace=True)
     # Remove any residual _x/_y columns
@@ -1932,13 +1852,11 @@ def generate_metrics_table_sa2(config):
         .astype(int)
     )
     merged["Dwelling_Count"] = (
-        pd.to_numeric(merged["Dwelling_Count"], errors="coerce").fillna(
-            0).astype(int)
+        pd.to_numeric(merged["Dwelling_Count"], errors="coerce").fillna(0).astype(int)
     )
     merged["Installations_Per_1000_Dwellings"] = np.where(
         merged["Dwelling_Count"] > 0,
-        (merged["Small_Solar_Installations"] / (
-                merged["Dwelling_Count"] / 1000)),
+        (merged["Small_Solar_Installations"] / (merged["Dwelling_Count"] / 1000)),
         np.nan,
     )
     merged["Installations_Per_Dwelling_Scaled"] = np.where(
@@ -1947,8 +1865,7 @@ def generate_metrics_table_sa2(config):
         np.nan,
     )
     output_csv = config["normalized"] / "solar_installation_metrics_sa2.csv"
-    write_table(output_csv, merged, join_key=join_id,
-                pre_merge_name="final metrics")
+    write_table(output_csv, merged, join_key=join_id, pre_merge_name="final metrics")
     return output_csv
 
 
@@ -1997,8 +1914,7 @@ def generate_unified_large_scale_solar_summary(config):
         # Only keep known/valid columns
         valid_cols = [col for col in col_map if col in df.columns]
         df = df[["Accreditation_Code", "Installed_Capacity_MW"] + valid_cols]
-        df = df.rename(
-            columns={k: v for k, v in col_map.items() if k in df.columns})
+        df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns})
 
         # Add derived and metadata columns
         df["Data_Source"] = label
@@ -2010,8 +1926,7 @@ def generate_unified_large_scale_solar_summary(config):
         # Remove obviously invalid Accreditation Codes
         df = df[df["Accreditation_Code"].notnull()]
         df = df[df["Accreditation_Code"].astype(str).str.len() > 2]
-        df = df[~df["Accreditation_Code"].astype(str).str.match(
-            r"\d{4}-\d{2}-\d{2}")]
+        df = df[~df["Accreditation_Code"].astype(str).str.match(r"\d{4}-\d{2}-\d{2}")]
 
         # Clean whitespace
         if "Station_Name" in df.columns:
@@ -2027,8 +1942,7 @@ def generate_unified_large_scale_solar_summary(config):
             / "historical-accredited-power-stations-and-projects.xls",
             "CER Historical",
         ),
-        (config["downloads"] / "power-stations-and-projects-status.xls",
-         "CER Status"),
+        (config["downloads"] / "power-stations-and-projects-status.xls", "CER Status"),
     ]
     for path, label in sources:
         if path.exists():
@@ -2085,8 +1999,7 @@ def patch_unmapped_postcodes_with_poa(config):
     df[postcode_col] = df[postcode_col].astype(str).str.zfill(4)
     input_postcodes = set(df[postcode_col])
     installs_map = dict(
-        zip(df[postcode_col],
-            df.get("Small_Solar_Installations", [0] * len(df)))
+        zip(df[postcode_col], df.get("Small_Solar_Installations", [0] * len(df)))
     )
 
     # -- Try POA centroid mapping
@@ -2135,11 +2048,10 @@ def patch_unmapped_postcodes_with_poa(config):
     if mat_proc_path.exists():
         mat_proc = pd.read_csv(mat_proc_path, dtype=str)
         mat_proc["postcode"] = mat_proc["postcode"].astype(str).str.zfill(4)
-        mat_proc["SA2_CODE_2021"] = mat_proc["SA2_CODE_2021"].astype(
-            str).str.zfill(9)
+        mat_proc["SA2_CODE_2021"] = mat_proc["SA2_CODE_2021"].astype(str).str.zfill(9)
         mat_proc = mat_proc[
             mat_proc["SA2_CODE_2021"].notnull() & mat_proc["postcode"].notnull()
-            ]
+        ]
         for postcode in input_postcodes - mapped_by_poa:
             try:
                 installs = int(round(float(installs_map.get(postcode, 0) or 0)))
@@ -2196,8 +2108,7 @@ def patch_unmapped_postcodes_with_poa(config):
 
 def generate_postcode_summary(config):
     install_xlsx = (
-        config[
-            "downloads"] / "sres-postcode-data-installations-2011-to-present.xls"
+        config["downloads"] / "sres-postcode-data-installations-2011-to-present.xls"
     )
     capacity_xlsx = (
         config["downloads"] / "sres-postcode-data-capacity-2011-to-present.xls"
@@ -2221,17 +2132,13 @@ def generate_postcode_summary(config):
         id_vars=["Postcode"], var_name="Month", value_name="Capacity_kW"
     )
     long_inst["Install_Count"] = (
-        pd.to_numeric(long_inst["Install_Count"], errors="coerce").fillna(
-            0).astype(int)
+        pd.to_numeric(long_inst["Install_Count"], errors="coerce").fillna(0).astype(int)
     )
     long_cap["Capacity_kW"] = (
-        pd.to_numeric(long_cap["Capacity_kW"], errors="coerce").fillna(
-            0).astype(float)
+        pd.to_numeric(long_cap["Capacity_kW"], errors="coerce").fillna(0).astype(float)
     )
-    pc_installs = long_inst.groupby("Postcode", as_index=False)[
-        "Install_Count"].sum()
-    pc_capacity = long_cap.groupby("Postcode", as_index=False)[
-        "Capacity_kW"].sum()
+    pc_installs = long_inst.groupby("Postcode", as_index=False)["Install_Count"].sum()
+    pc_capacity = long_cap.groupby("Postcode", as_index=False)["Capacity_kW"].sum()
     all_postcodes = pd.DataFrame(
         {
             "Postcode": sorted(
@@ -2405,8 +2312,7 @@ PIPELINE_REGISTRY = {
     # 17. Attach geospatial coordinates (centroids) to metrics table
     "attach_sa2_centroids_to_metrics": {
         "func": attach_sa2_centroids_to_metrics,
-        "outputs": [
-            "solar_installation_metrics_with_seifa_sa2_with_centroids.csv"],
+        "outputs": ["solar_installation_metrics_with_seifa_sa2_with_centroids.csv"],
         "depends_on": [
             "integrate_sa2_seifa_to_sa2",
             "convert_shapefiles_to_geojson_step",
@@ -2444,8 +2350,7 @@ def run_pipeline(config, max_workers=10):
     running_futures = {}
     results = {}
     already_warned = set()
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=max_workers) as executor:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         while pending or running_futures:
             ready = get_ready_steps(completed)
             if not ready and not running_futures:
@@ -2456,14 +2361,12 @@ def run_pipeline(config, max_workers=10):
             for step in ready:
                 if step not in pending:
                     if step not in already_warned:
-                        logging.warning(
-                            f"Step {step} already launched; skipping.")
+                        logging.warning(f"Step {step} already launched; skipping.")
                         already_warned.add(step)
                     continue
                 if step in running_futures.values():
                     if step not in already_warned:
-                        logging.warning(
-                            f"Step {step} is already running; skipping.")
+                        logging.warning(f"Step {step} is already running; skipping.")
                         already_warned.add(step)
                     continue
                 fut = executor.submit(PIPELINE_REGISTRY[step]["func"], config)
