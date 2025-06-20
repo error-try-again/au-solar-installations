@@ -127,6 +127,50 @@ def check_file_exists(fpath, error=True, context=""):
             raise FileNotFoundError(msg)
 
 
+def attach_sa2_centroids_to_metrics(config):
+    """
+    Merges lat/lng centroids from SA2 GeoJSON into the metrics CSV.
+    Updates and saves as 'solar_installation_metrics_with_seifa_sa2_with_centroids.csv'
+    """
+
+    metrics_csv = config["normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
+    geojson_path = config["geojson"] / "SA2_2021_AUST_GDA2020.geojson"
+    output_csv = (
+        config["normalized"]
+        / "solar_installation_metrics_with_seifa_sa2_with_centroids.csv"
+    )
+
+    metrics = pd.read_csv(metrics_csv, dtype=str)
+    gdf = gpd.read_file(geojson_path)
+    # Harmonize code fields
+    metrics["SA2_CODE_2021"] = clean_code_series(metrics["SA2_CODE_2021"], 9)
+    gdf["SA2_CODE_2021"] = clean_code_series(gdf["SA2_CODE21"], 9)
+
+    # Reproject to WGS84 for centroid calculation if necessary
+    if gdf.crs is None or not gdf.crs.is_geographic:
+        gdf = gdf.to_crs(epsg=4326)
+    gdf["centroid"] = gdf.geometry.centroid
+    gdf["Latitude"] = gdf["centroid"].y.round(6)
+    gdf["Longitude"] = gdf["centroid"].x.round(6)
+
+    centroids = gdf[["SA2_CODE_2021", "Latitude", "Longitude"]].copy()
+
+    # Merge with metrics
+    merged = pd.merge(metrics, centroids, on="SA2_CODE_2021", how="left")
+    # Optional: reorder columns for clarity
+    first_cols = ["SA2_CODE_2021", "Latitude", "Longitude"]
+    rest_cols = [col for col in merged.columns if col not in first_cols]
+    merged = merged[first_cols + rest_cols]
+
+    # Uniqueness & diagnostics
+    merged = ensure_unique(merged, "SA2_CODE_2021", "metrics+centroids")
+    write_table(
+        output_csv, merged, join_key="SA2_CODE_2021", pre_merge_name="metrics+centroids"
+    )
+    logging.info(f"✅ Centroids attached and written to: {output_csv.resolve()}")
+    return output_csv
+
+
 def attach_centroids_to_df(
     df, geojson_path, code_col, out_lat="Latitude", out_lng="Longitude"
 ):
@@ -168,9 +212,11 @@ def merge_solar_metrics_with_geojson_sa2(
     if geo_df.crs is None:
         geo_df = geo_df.set_crs("EPSG:4326")
 
-    geo_df["SA2_CODE_2021"] = geo_df["SA2_CODE21"].astype(str).str.zfill(9)
-    solar_df["SA2_CODE_2021"] = solar_df["SA2_CODE_2021"].astype(str).str.zfill(9)
-    merged = geo_df.merge(solar_df, on="SA2_CODE_2021", how="left")
+    # geo_df["SA2_CODE_2021"] = geo_df["SA2_CODE21"].astype(str).str.zfill(9)
+    geo_df["SA2_CODE_2021"] = clean_code_series(geo_df["SA2_CODE21"], 9)
+    # solar_df["SA2_CODE_2021"] = solar_df["SA2_CODE_2021"].astype(str).str.zfill(9)
+    solar_df["SA2_CODE_2021"] = clean_code_series(solar_df["SA2_CODE_2021"], 9)
+
     keep_columns = [
         "SA2_CODE_2021",
         "SA2_NAME_2021",
@@ -266,7 +312,6 @@ def extract_all_zip_archives_parallel(
                 pbar.update(1)
 
 
-@skip_step_decorator("extract_all_zip_archives_step")
 def extract_all_zip_archives_step(config):
     extract_all_zip_archives_parallel(
         downloads_dir=config["downloads"],
@@ -277,7 +322,6 @@ def extract_all_zip_archives_step(config):
     )
 
 
-@skip_step_decorator("convert_shapefiles_to_geojson_step")
 def convert_shapefiles_to_geojson_step(config):
     convert_shapefiles_to_geojson(
         search_dir=config["extracted"],
@@ -291,7 +335,6 @@ def convert_shapefiles_to_geojson_step(config):
     )
 
 
-@skip_step_decorator("generate_normalized_demographic_allocation")
 def generate_normalized_demographic_allocation(config):
     sa2_file = config["downloads"] / "SA2_2021_AUST.xlsx"
     output_csv = config["normalized"] / "sa2_allocations.csv"
@@ -301,12 +344,10 @@ def generate_normalized_demographic_allocation(config):
     write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="alloc")
 
 
-@skip_step_decorator("download_all_sources")
 def download_all_sources(config):
     download_all(sources=SOURCE_URLS, download_dir=config["downloads"])
 
 
-@skip_step_decorator("extract_mb_population_from_counts_xlsx")
 def extract_mb_population_from_counts_xlsx(config, min_population=1):
     mb_counts_path = config["downloads"] / "Mesh%20Block%20Counts%2C%202021.xlsx"
     output_csv = config["normalized"] / "mb_population.csv"
@@ -339,7 +380,6 @@ def extract_mb_population_from_counts_xlsx(config, min_population=1):
     return df_counts
 
 
-@skip_step_decorator("spatial_point_in_polygon_join_wrapper")
 def spatial_point_in_polygon_join_wrapper(config):
     out_csv_path = config["normalized"] / "mb_sal_lookup.csv"
     if skip_if_exists(
@@ -354,7 +394,6 @@ def spatial_point_in_polygon_join_wrapper(config):
     )
 
 
-@skip_step_decorator("add_mb_centroids_to_population")
 def add_mb_centroids_to_population(config):
     mb_geojson = config["geojson"] / "MB_2021_AUST_GDA2020.geojson"
     pop_path = config["normalized"] / "mb_population.csv"
@@ -390,7 +429,6 @@ def add_mb_centroids_to_population(config):
     return out
 
 
-@skip_step_decorator("meshblock_crosswalk_step")
 def meshblock_crosswalk_step(config):
     """
     Generates a meshblock crosswalk table (MB_CODE_2021 → SA2, SAL, LGA, POA).
@@ -777,7 +815,6 @@ def merge_and_log(left, right, on, left_name, right_name, result_name, how="left
     return merged
 
 
-@skip_step_decorator("meshblock_crosswalk")
 def meshblock_crosswalk(
     config,
     required_geos=["SA2_CODE_2021", "POA_CODE_2021", "LGA_CODE_2021", "SAL_CODE_2021"],
@@ -839,6 +876,23 @@ def meshblock_crosswalk(
     return df
 
 
+def clean_code_series(series, expected_length):
+    """
+    Cleans a _CODE series to canonical ABS format:
+    - Only numeric codes of the expected length are kept/padded.
+    - Anything else is set to <pd.NA>.
+    """
+    ser = pd.Series(series).astype(str).str.strip()
+    # Set all-nan or non-numeric to NA
+    is_numeric = ser.str.match(r"^\d+$")
+    ser[~is_numeric] = pd.NA
+    # zfill only valid numeric and not NA
+    ser[is_numeric] = ser[is_numeric].str.zfill(expected_length)
+    # Anything not matching expected length set to NA
+    ser[ser.str.len() != expected_length] = pd.NA
+    return ser
+
+
 def generate_postcode_sa2_allocation(config):
     """
     Creates postcode→SA2 allocation fractions using meshblock-to-SA2 and meshblock-to-POA crosswalks.
@@ -870,7 +924,8 @@ def generate_postcode_sa2_allocation(config):
     # --- Remove meshblocks without valid POA or SA2 codes ---
     merged = merged[merged["POA_CODE_2021"].notna() & merged["SA2_CODE_2021"].notna()]
     merged["POA_CODE_2021"] = merged["POA_CODE_2021"].astype(str).str.zfill(4)
-    merged["SA2_CODE_2021"] = merged["SA2_CODE_2021"].astype(str).str.zfill(9)
+    # merged["SA2_CODE_2021"] = merged["SA2_CODE_2021"].astype(str).str.zfill(9)
+    merged["SA2_CODE_2021"] = clean_code_series(merged["SA2_CODE_2021"], 9)
 
     # --- Group: meshblock count per (POA, SA2), then per POA ---
     count_df = (
@@ -1473,7 +1528,6 @@ def generate_sres_sa2_installations(config):
       - sres_unmapped_postcodes.csv (unmappable postcodes and install counts)
     Logs full mapping and loss stats.
     """
-    import re
 
     sres_xls = (
         config["downloads"] / "sres-postcode-data-installations-2011-to-present.xls"
@@ -1552,7 +1606,8 @@ def generate_sres_sa2_installations(config):
         manual = manual.rename(columns={col: col.strip() for col in manual.columns})
         manual = manual[manual["SA2_CODE_2021"].notnull()]
         manual["POSTCODE"] = manual["POSTCODE"].astype(str).str.zfill(4)
-        manual["SA2_CODE_2021"] = manual["SA2_CODE_2021"].astype(str).str.zfill(9)
+
+        manual["SA2_CODE_2021"] = clean_code_series(manual["SA2_CODE_2021"], 9)
         manual = manual.drop_duplicates(subset=["POSTCODE", "SA2_CODE_2021"])
         manual["allocation_fraction"] = 1.0
 
@@ -1568,75 +1623,130 @@ def generate_sres_sa2_installations(config):
             f"✅ Patched crosswalk with {len(manual)} manual postcode→SA2 allocations."
         )
 
-    crosswalk_postcodes = set(crosswalk["POSTCODE"].unique())
+    # ---- Core logic: precise allocation (no silent loss) ----
+    allocation_rows = []
+    unallocated_rows = []
+    allocation_rows = []
+    unallocated_rows = []
 
-    # ---- Identify and output unmapped postcodes ----
-    unmapped_postcodes = sres_postcodes - crosswalk_postcodes
-    unmappable = sres_df[sres_df[postcode_col].isin(unmapped_postcodes)][
-        [postcode_col, "Small_Solar_Installations"]
-    ]
-    unmappable = unmappable.drop_duplicates(subset=[postcode_col])
-    unmappable_csv = config["normalized"] / "sres_unmapped_postcodes.csv"
-    unmappable.to_csv(unmappable_csv, index=False)
-    unmapped_total = unmappable["Small_Solar_Installations"].sum()
-    logging.warning(
-        f"⚠️ {len(unmappable)} SRES postcodes ({unmapped_total:,} installs) could not be mapped to any SA2. See: {unmappable_csv}"
-    )
+    for idx, row in sres_df.iterrows():
+        pc = row[postcode_col]
+        total_installs = row["Small_Solar_Installations"]
+        allocations = crosswalk[crosswalk["POSTCODE"] == pc]
+        if allocations.empty:
+            unallocated_rows.append(
+                {
+                    "SA2_CODE_2021": "Unallocated",
+                    "Small_Solar_Installations": total_installs,
+                    "POSTCODE": pc,
+                }
+            )
+        else:
+            frac_total = allocations["allocation_fraction"].sum()
+            if frac_total > 1.0001:
+                logging.warning(
+                    f"⚠️ Allocation fractions for postcode {pc} sum to {frac_total}, which is >1. Fix your crosswalk."
+                )
+            allocated = 0
+            for _, alloc in allocations.iterrows():
+                sa2 = alloc["SA2_CODE_2021"]
+                frac = float(alloc["allocation_fraction"])
+                allocated_count = total_installs * frac
+                allocation_rows.append(
+                    {
+                        "SA2_CODE_2021": sa2,
+                        "Small_Solar_Installations": allocated_count,
+                        "POSTCODE": pc,
+                    }
+                )
+                allocated += allocated_count
+            remainder = total_installs * (1 - frac_total)
+            if remainder > 0.5:
+                unallocated_rows.append(
+                    {
+                        "SA2_CODE_2021": "Unallocated",
+                        "Small_Solar_Installations": remainder,
+                        "POSTCODE": pc,
+                    }
+                )
 
-    # ---- Merge mapped postcodes to crosswalk and weighted allocation ----
-    mapped = sres_df[sres_df[postcode_col].isin(crosswalk_postcodes)].copy()
-    merged = mapped[[postcode_col, "Small_Solar_Installations"]].merge(
-        crosswalk, left_on=postcode_col, right_on="POSTCODE", how="inner"
-    )
-    merged["Weighted_Installations"] = (
-        merged["Small_Solar_Installations"] * merged["allocation_fraction"]
-    )
-
-    # ---- Group by SA2, sum weighted installs ----
-    sa2_installs = merged.groupby("SA2_CODE_2021", as_index=False)[
-        "Weighted_Installations"
+    # ---- Aggregate allocations ----
+    alloc_df = pd.DataFrame(allocation_rows)
+    sa2_installs = alloc_df.groupby("SA2_CODE_2021", as_index=False)[
+        "Small_Solar_Installations"
     ].sum()
-    sa2_installs.rename(
-        columns={"Weighted_Installations": "Small_Solar_Installations"}, inplace=True
-    )
     sa2_installs["Small_Solar_Installations"] = (
         sa2_installs["Small_Solar_Installations"].round().astype(int)
     )
-    sa2_installs = sa2_installs.drop_duplicates(subset=["SA2_CODE_2021"])
 
-    # ---- Diagnostics: log mapping completeness ----
-    mapped_total = sa2_installs["Small_Solar_Installations"].sum()
-    percent_mapped = 100 * mapped_total / postcode_sum if postcode_sum > 0 else 0
-    percent_unmapped = 100 * unmapped_total / postcode_sum if postcode_sum > 0 else 0
-    logging.info(f"📝 SRES total installs: {postcode_sum:,}")
-    logging.info(f"📝 SRES mapped installs (SA2): {mapped_total:,}")
-    logging.info(f"📝 SRES unmapped installs: {unmapped_total:,}")
-    logging.info(f"📝 Percent mapped: {percent_mapped:.1f}%")
-    logging.info(f"📝 Percent unmapped: {percent_unmapped:.1f}%")
+    # ---- Aggregate "Unallocated" ----
+    unalloc_df = pd.DataFrame(unallocated_rows)
+    if not unalloc_df.empty:
+        unalloc_summary = unalloc_df.groupby("SA2_CODE_2021", as_index=False)[
+            "Small_Solar_Installations"
+        ].sum()
+        unalloc_summary["Small_Solar_Installations"] = (
+            unalloc_summary["Small_Solar_Installations"].round().astype(int)
+        )
+        sa2_installs = pd.concat([sa2_installs, unalloc_summary], ignore_index=True)
 
-    # ---- Optionally: Add an "Unallocated" row for downstream visualizations ----
-    if unmapped_total > 0:
-        unalloc_row = {
-            "SA2_CODE_2021": "Unallocated",
-            "Small_Solar_Installations": int(unmapped_total),
-        }
-        sa2_installs = pd.concat(
-            [sa2_installs, pd.DataFrame([unalloc_row])], ignore_index=True
+    # ---- Output unmapped postcodes for audit ----
+    unmappable_csv = config["normalized"] / "sres_unmapped_postcodes.csv"
+    if not unalloc_df.empty:
+        unalloc_pc_df = unalloc_df[["POSTCODE", "Small_Solar_Installations"]].copy()
+        unalloc_pc_df = unalloc_pc_df.groupby("POSTCODE", as_index=False)[
+            "Small_Solar_Installations"
+        ].sum()
+        unalloc_pc_df = unalloc_pc_df.sort_values(
+            by="Small_Solar_Installations", ascending=False
+        )
+        unalloc_pc_df.to_csv(unmappable_csv, index=False)
+    else:
+        pd.DataFrame(columns=["POSTCODE", "Small_Solar_Installations"]).to_csv(
+            unmappable_csv, index=False
         )
 
-    # ---- Output SA2 totals ----
+    # ---- Diagnostics and invariant check ----
+    final_sum = sa2_installs["Small_Solar_Installations"].sum()
+    logging.info(f"📝 SRES total installs: {postcode_sum:,}")
+    mapped_total = sa2_installs[sa2_installs["SA2_CODE_2021"] != "Unallocated"][
+        "Small_Solar_Installations"
+    ].sum()
+    unallocated_total = sa2_installs[sa2_installs["SA2_CODE_2021"] == "Unallocated"][
+        "Small_Solar_Installations"
+    ].sum()
+    logging.info(f"📝 SRES mapped installs (SA2): {mapped_total:,}")
+    logging.info(f"📝 SRES unallocated installs: {unallocated_total:,}")
+    logging.info(f"📝 Percent mapped: {100 * mapped_total/postcode_sum:.1f}%")
+    logging.info(f"📝 Percent unallocated: {100 * unallocated_total/postcode_sum:.1f}%")
+
+    # <0.001% error or 12 installs, whichever is higher
+    allowed_error = max(12, int(0.0005 * postcode_sum))
+    assert (
+        abs(final_sum - postcode_sum) <= allowed_error
+    ), f"Final SA2 total (including Unallocated: {final_sum}) does not match SRES XLS ({postcode_sum})"
+
+    # ---- Output combined SA2 totals to CSV ----
     output_csv = config["normalized"] / "solar_installation_totals_sa2.csv"
-    sa2_installs = ensure_unique(sa2_installs, "SA2_CODE_2021", "sa2_installs")
-    write_table(
-        output_csv,
-        sa2_installs,
-        join_key="SA2_CODE_2021",
-        pre_merge_name="sa2_installs",
-    )
+    sa2_installs = sa2_installs.sort_values("SA2_CODE_2021").reset_index(drop=True)
+    sa2_installs.to_csv(output_csv, index=False)
     logging.info(
-        f"✅ SA2 SRES solar installs written: {output_csv} (rows: {len(sa2_installs)})"
+        f"✅ SA2 SRES solar installs (with unallocated) written: {output_csv} (rows: {len(sa2_installs)})"
     )
-    return sa2_installs
+
+    # ---- Reload canonical CSV for downstream logic ----
+    canonical_sa2 = pd.read_csv(
+        output_csv, dtype={"SA2_CODE_2021": str, "Small_Solar_Installations": int}
+    )
+    canonical_sa2["SA2_CODE_2021"] = (
+        canonical_sa2["SA2_CODE_2021"].astype(str).str.zfill(9)
+    )
+    canonical_sa2["Small_Solar_Installations"] = (
+        pd.to_numeric(canonical_sa2["Small_Solar_Installations"], errors="coerce")
+        .fillna(0)
+        .astype(int)
+    )
+    return canonical_sa2
 
 
 def generate_sres_sa2_installations_time_series(config):
@@ -1699,16 +1809,19 @@ def generate_metrics_table_sa2(config):
     merged = merge_and_log(
         merged, installs, join_id, "alloc+demo", "installs", "alloc+demo+installs"
     )
-    # Collapse residual population fields if present
+
+    # Collapse population columns if needed
     if "Population_x" in merged and "Population_y" in merged:
         merged["Population"] = (
             pd.to_numeric(merged["Population_x"], errors="coerce").fillna(0).astype(int)
         )
         merged.drop(["Population_x", "Population_y"], axis=1, inplace=True)
+    # Remove any residual _x/_y columns
     for col in list(merged.columns):
         if col.endswith("_x") or col.endswith("_y"):
             merged.drop(col, axis=1, inplace=True)
-    # Compute derived fields
+
+    # Compute derived metrics
     merged["Small_Solar_Installations"] = (
         pd.to_numeric(merged["Small_Solar_Installations"], errors="coerce")
         .fillna(0)
@@ -1875,7 +1988,11 @@ def patch_unmapped_postcodes_with_poa(config):
     mapped_by_poa = set()
     for postcode in input_postcodes:
         poa_row = poa_gdf[poa_gdf["POA_CODE21"] == postcode]
-        installs = int(installs_map.get(postcode, 0))
+        try:
+            installs = int(round(float(installs_map.get(postcode, 0) or 0)))
+        except Exception:
+            installs = 0
+
         if not poa_row.empty:
             centroid = poa_row.geometry.iloc[0].centroid
             point_gdf = gpd.GeoDataFrame(
@@ -1912,7 +2029,10 @@ def patch_unmapped_postcodes_with_poa(config):
             mat_proc["SA2_CODE_2021"].notnull() & mat_proc["postcode"].notnull()
         ]
         for postcode in input_postcodes - mapped_by_poa:
-            installs = int(installs_map.get(postcode, 0))
+            try:
+                installs = int(round(float(installs_map.get(postcode, 0) or 0)))
+            except Exception:
+                installs = 0
             subset = mat_proc[mat_proc["postcode"] == postcode]
             unique_sa2s = subset["SA2_CODE_2021"].unique()
             n = len(unique_sa2s)
@@ -2035,6 +2155,7 @@ def post_pipeline_merge_sa2(config):
 
 
 PIPELINE_REGISTRY = {
+    # 1. Download all data
     "download_all_sources": {
         "func": download_all_sources,
         "outputs": [
@@ -2042,11 +2163,13 @@ PIPELINE_REGISTRY = {
         ],
         "depends_on": [],
     },
+    # 2. Fix CER file extensions if needed
     "ensure_xls_extensions": {
         "func": ensure_xls_extensions,
         "outputs": [f"{f}.xls" for f in CER_FILES],
         "depends_on": ["download_all_sources"],
     },
+    # 3. Unzip all datasets
     "extract_all_zip_archives_step": {
         "func": extract_all_zip_archives_step,
         "outputs": [
@@ -2057,6 +2180,7 @@ PIPELINE_REGISTRY = {
         ],
         "depends_on": ["ensure_xls_extensions"],
     },
+    # 4. Convert all shapefiles to GeoJSON
     "convert_shapefiles_to_geojson_step": {
         "func": convert_shapefiles_to_geojson_step,
         "outputs": [
@@ -2067,13 +2191,13 @@ PIPELINE_REGISTRY = {
         ],
         "depends_on": ["extract_all_zip_archives_step"],
     },
-    # --- MB population from counts ---
+    # 5. Extract Mesh Block population counts
     "extract_mb_population_from_counts_xlsx": {
         "func": extract_mb_population_from_counts_xlsx,
         "outputs": ["mb_population.csv"],
         "depends_on": ["ensure_xls_extensions"],
-        # Needs Mesh Block Counts XLSX
-    },  # --- Add centroids ---
+    },
+    # 6. Attach MB centroids (requires MB pop and GeoJSON)
     "add_mb_centroids_to_population": {
         "func": add_mb_centroids_to_population,
         "outputs": ["mb_population_with_centroids.csv"],
@@ -2082,7 +2206,7 @@ PIPELINE_REGISTRY = {
             "convert_shapefiles_to_geojson_step",
         ],
     },
-    # --- Spatial join MB→SAL polygons ---
+    # 7. Spatial join Mesh Block → SAL polygons
     "spatial_point_in_polygon_join_wrapper": {
         "func": spatial_point_in_polygon_join_wrapper,
         "outputs": ["mb_sal_lookup.csv"],
@@ -2091,59 +2215,65 @@ PIPELINE_REGISTRY = {
             "convert_shapefiles_to_geojson_step",
         ],
     },
-    # --- Meshblock crosswalk using all lookups ---
+    # 8. Meshblock crosswalk (MB → SA2, LGA, SAL, POA)
     "meshblock_crosswalk_step": {
-        "func": meshblock_crosswalk,
+        "func": meshblock_crosswalk_step,
         "outputs": ["mb_crosswalk_complete.csv"],
         "depends_on": ["spatial_point_in_polygon_join_wrapper"],
     },
-    # --- Postcode→SA2 allocation using MB crosswalk ---
+    # 9. Postcode→SA2 allocation (via MB crosswalk)
     "generate_postcode_sa2_allocation": {
         "func": generate_postcode_sa2_allocation,
         "outputs": ["postcode_sa2_allocation.csv"],
         "depends_on": ["meshblock_crosswalk_step"],
     },
-    # --- Normalized allocation for demographic joins
+    # 10. Normalized allocation for demographic joins
     "generate_normalized_demographic_allocation": {
         "func": generate_normalized_demographic_allocation,
         "outputs": ["sa2_allocations.csv"],
         "depends_on": ["ensure_xls_extensions"],
-        # Needs SA2_2021_AUST.xlsx, which is downloaded
-    },  # --- Demographics extraction from census
+    },
+    # 11. Demographics extraction from census
     "generate_demographic_profile_sa2": {
         "func": generate_demographic_profile_sa2,
         "outputs": ["sa2_demographics.csv"],
         "depends_on": ["extract_all_zip_archives_step"],
-        # Needs extracted census datapacks
-    },  # --- SRES SA2 allocation (installations)
-    "generate_sres_sa2_installations": {
-        "func": generate_sres_sa2_installations,
-        "outputs": ["solar_installation_totals_sa2.csv"],
-        "depends_on": ["generate_postcode_sa2_allocation"],
     },
+    # 12. Patch unmapped postcodes with POA/MAT_PROC (must be before SRES allocation)
     "patch_unmapped_postcodes_with_poa": {
         "func": patch_unmapped_postcodes_with_poa,
         "outputs": ["manual_postcode_sa2_allocation.csv"],
         "depends_on": [
-            "generate_sres_sa2_installations",
+            "generate_postcode_sa2_allocation",
             "convert_shapefiles_to_geojson_step",
         ],
     },
-    # --- Unified metrics
+    # 13. SRES SA2 allocation (installations; depends on postcode allocation and patch)
+    "generate_sres_sa2_installations": {
+        "func": generate_sres_sa2_installations,
+        "outputs": ["solar_installation_totals_sa2.csv"],
+        "depends_on": [
+            "generate_postcode_sa2_allocation",
+            "patch_unmapped_postcodes_with_poa",
+        ],
+    },
+    # 14. Unified metrics table (demographics + installs + allocation)
     "generate_metrics_table_sa2": {
         "func": generate_metrics_table_sa2,
         "outputs": ["solar_installation_metrics_sa2.csv"],
         "depends_on": [
             "generate_demographic_profile_sa2",
             "generate_sres_sa2_installations",
+            "generate_normalized_demographic_allocation",
         ],
     },
-    # --- SEIFA parsing
+    # 15. SEIFA parsing
     "generate_seifa_sa2_2021": {
         "func": generate_seifa_sa2_2021,
         "outputs": ["seifa_sa2_2021.csv"],
-        "depends_on": ["ensure_xls_extensions"],  # Needs SEIFA Excel download
-    },  # --- SEIFA+metrics integration
+        "depends_on": ["ensure_xls_extensions"],
+    },
+    # 16. Integrate SEIFA to metrics
     "integrate_sa2_seifa_to_sa2": {
         "func": integrate_sa2_seifa_to_sa2,
         "outputs": ["solar_installation_metrics_with_seifa_sa2.csv"],
@@ -2152,12 +2282,21 @@ PIPELINE_REGISTRY = {
             "generate_metrics_table_sa2",
         ],
     },
-    # --- Final geojson for Tableau/Kepler
+    # 17. Attach geospatial coordinates (centroids) to metrics table
+    "attach_sa2_centroids_to_metrics": {
+        "func": attach_sa2_centroids_to_metrics,
+        "outputs": ["solar_installation_metrics_with_seifa_sa2_with_centroids.csv"],
+        "depends_on": [
+            "integrate_sa2_seifa_to_sa2",
+            "convert_shapefiles_to_geojson_step",
+        ],
+    },
+    # 18. Final merge for Tableau/Kepler-ready output (GeoJSON)
     "post_pipeline_merge_sa2": {
         "func": post_pipeline_merge_sa2,
         "outputs": ["normalized/merged_kepler_ready_sa2.geojson"],
         "depends_on": [
-            "integrate_sa2_seifa_to_sa2",
+            "attach_sa2_centroids_to_metrics",
             "convert_shapefiles_to_geojson_step",
         ],
     },
