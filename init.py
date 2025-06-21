@@ -128,8 +128,9 @@ def check_file_exists(fpath, error=True, context=""):
 
 def attach_sa2_centroids_to_metrics(config):
     """
-    Merges lat/lng centroids from SA2 GeoJSON into the metrics CSV.
+    Merges accurate lat/lng centroids and Albers area from SA2 GeoJSON into the metrics CSV.
     Updates and saves as 'solar_installation_metrics_with_seifa_sa2_with_centroids.csv'
+    Ensures all region name columns are present by joining to the canonical allocation file.
     """
 
     metrics_csv = config["normalized"] / "solar_installation_metrics_with_seifa_sa2.csv"
@@ -138,6 +139,20 @@ def attach_sa2_centroids_to_metrics(config):
         config["normalized"]
         / "solar_installation_metrics_with_seifa_sa2_with_centroids.csv"
     )
+    alloc_path = config["normalized"] / "sa2_allocations.csv"
+    # Use canonical source for name/label columns
+    alloc = pd.read_csv(alloc_path, dtype=str)
+    label_cols = [
+        "SA2_CODE_2021",
+        "SA2_NAME_2021",
+        "STATE_NAME_2021",
+        "SA3_NAME_2021",
+        "SA4_NAME_2021",
+        "LGA_NAME_2021",
+    ]
+    alloc = alloc[[c for c in label_cols if c in alloc.columns]].drop_duplicates(
+        "SA2_CODE_2021"
+    )
 
     metrics = pd.read_csv(metrics_csv, dtype=str)
     gdf = gpd.read_file(geojson_path)
@@ -145,28 +160,59 @@ def attach_sa2_centroids_to_metrics(config):
     metrics["SA2_CODE_2021"] = clean_code_series(metrics["SA2_CODE_2021"], 9)
     gdf["SA2_CODE_2021"] = clean_code_series(gdf["SA2_CODE21"], 9)
 
-    # --- FIX: Use projected CRS for centroids ---
-    projected = gdf.to_crs(epsg=3577)
-    projected["centroid"] = projected.geometry.centroid
-    centroids_wgs = projected.set_geometry("centroid").to_crs(epsg=4326)
-    gdf["Latitude"] = centroids_wgs.geometry.y.round(6)
-    gdf["Longitude"] = centroids_wgs.geometry.x.round(6)
+    # Defensive: Project to Australian Albers (EPSG:3577) for area and centroid accuracy
+    if gdf.crs is None or gdf.crs.to_epsg() != 3577:
+        gdf_proj = gdf.to_crs(epsg=3577)
+    else:
+        gdf_proj = gdf
 
-    centroids = gdf[["SA2_CODE_2021", "Latitude", "Longitude"]].copy()
+    # Compute centroids in projected CRS, then transform back to WGS84
+    centroids_proj = gdf_proj.geometry.centroid
+    centroids_wgs = gpd.GeoSeries(centroids_proj, crs="EPSG:3577").to_crs(epsg=4326)
 
-    # Merge with metrics
+    gdf["Longitude"] = centroids_wgs.x.round(6)
+    gdf["Latitude"] = centroids_wgs.y.round(6)
+
+    # AREA_ALBERS_SQKM extraction or computation
+    if "AREA_ALBERS_SQKM" in gdf.columns:
+        gdf["AREA_ALBERS_SQKM"] = pd.to_numeric(
+            gdf["AREA_ALBERS_SQKM"], errors="coerce"
+        )
+    else:
+        # Compute area in square kilometers using projected geometry (EPSG:3577, meters)
+        gdf["AREA_ALBERS_SQKM"] = gdf_proj.geometry.area / 1_000_000
+
+    centroids = gdf[
+        ["SA2_CODE_2021", "Latitude", "Longitude", "AREA_ALBERS_SQKM"]
+    ].copy()
+
+    # Merge metrics with centroids, then with allocation names
     merged = pd.merge(metrics, centroids, on="SA2_CODE_2021", how="left")
-    # Optional: reorder columns for clarity
-    first_cols = ["SA2_CODE_2021", "Latitude", "Longitude"]
-    rest_cols = [col for col in merged.columns if col not in first_cols]
-    merged = merged[first_cols + rest_cols]
+    # Ensure ALL region name columns are present (by left join with alloc)
+    merged = pd.merge(
+        merged, alloc, on="SA2_CODE_2021", how="left", suffixes=("", "_alloc")
+    )
+    # If the column is missing, or has nulls, fill from alloc
+    for col in label_cols:
+        if col in merged.columns and f"{col}_alloc" in merged.columns:
+            merged[col] = merged[col].combine_first(merged[f"{col}_alloc"])
+        elif f"{col}_alloc" in merged.columns:
+            merged[col] = merged[f"{col}_alloc"]
 
-    # Uniqueness & diagnostics
+    # Compose columns for output (including new area field)
+    out_cols = (
+        ["SA2_CODE_2021", "Latitude", "Longitude", "AREA_ALBERS_SQKM"]
+        + [col for col in label_cols if col != "SA2_CODE_2021"]
+        + [col for col in metrics.columns if col not in label_cols]
+    )
+    out_cols = [c for c in out_cols if c in merged.columns]
+    merged = merged[out_cols]
+
     merged = ensure_unique(merged, "SA2_CODE_2021", "metrics+centroids")
     write_table(
         output_csv, merged, join_key="SA2_CODE_2021", pre_merge_name="metrics+centroids"
     )
-    logging.info(f"✅ Centroids attached and written to: {output_csv.resolve()}")
+    logging.info(f"✅ Centroids, areas, and labels attached: {output_csv.resolve()}")
     return output_csv
 
 
@@ -176,15 +222,19 @@ def attach_centroids_to_df(
     gdf = gpd.read_file(geojson_path)
     geojson_code_col = "SA2_CODE21"
     gdf[geojson_code_col] = gdf[geojson_code_col].astype(str)
-
     df.loc[:, code_col] = df[code_col].astype(str)
 
-    # Compute centroids
-    if gdf.crs is None or not gdf.crs.is_geographic:
-        gdf = gdf.to_crs(epsg=4326)
-    gdf["centroid"] = gdf.geometry.centroid
-    gdf[out_lat] = gdf["centroid"].y
-    gdf[out_lng] = gdf["centroid"].x
+    # Project to projected CRS for centroid calculation
+    if gdf.crs is None or gdf.crs.to_epsg() != 3577:
+        gdf_proj = gdf.to_crs(epsg=3577)
+    else:
+        gdf_proj = gdf
+
+    centroids_proj = gdf_proj.geometry.centroid
+    centroids_wgs = gpd.GeoSeries(centroids_proj, crs="EPSG:3577").to_crs(epsg=4326)
+
+    gdf[out_lng] = centroids_wgs.x
+    gdf[out_lat] = centroids_wgs.y
 
     # Merge by harmonized column names
     merged = df.merge(
@@ -223,7 +273,22 @@ def merge_solar_metrics_with_geojson_sa2(
         solar_df, on="SA2_CODE_2021", how="left", suffixes=("", "_csv")
     )
 
-    # Clean columns: keep only the columns actually present
+    # Always source names from CSV if available, otherwise fallback to GeoJSON (ABS)
+    for col in [
+        "SA2_NAME_2021",
+        "STATE_NAME_2021",
+        "LGA_NAME_2021",
+        "SA3_NAME_2021",
+        "SA4_NAME_2021",
+        "GCCSA_NAME_2021",
+    ]:
+        col_csv = col + "_csv"
+        if col not in merged.columns and col_csv in merged.columns:
+            merged[col] = merged[col_csv]
+        # If both exist, prefer CSV unless GeoJSON is non-null
+        if col in merged.columns and col_csv in merged.columns:
+            merged[col] = merged[col].combine_first(merged[col_csv])
+
     keep_columns = [
         "SA2_CODE_2021",
         "SA2_NAME_2021",
@@ -253,6 +318,7 @@ def merge_solar_metrics_with_geojson_sa2(
         "IER_DECILE",
         "IEO_SCORE",
         "IEO_DECILE",
+        "AREA_ALBERS_SQKM",
         "geometry",
     ]
     final_columns = [col for col in keep_columns if col in merged.columns]
@@ -366,6 +432,7 @@ def generate_normalized_demographic_allocation(config):
     write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="alloc")
 
 
+@skip_step_decorator("download_all_sources")
 def download_all_sources(config):
     download_all(sources=SOURCE_URLS, download_dir=config["downloads"])
 
