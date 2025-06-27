@@ -1,6 +1,5 @@
 import argparse
 import concurrent.futures
-
 # import functools
 import json
 import logging
@@ -10,7 +9,7 @@ import tempfile
 import time
 import traceback
 import zipfile
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed, ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlparse
 
