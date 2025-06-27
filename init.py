@@ -1,6 +1,7 @@
 import argparse
 import concurrent.futures
-import functools
+
+# import functools
 import json
 import logging
 import os
@@ -37,22 +38,22 @@ def skip_if_exists(filepath, min_bytes=100, log_prefix=""):
     return False
 
 
-def skip_step_decorator(step_name=None):
-    """
-    Decorator to always skip the decorated function.
-    Intended for debugging: mark functions as 'no-op'.
-    """
-
-    def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
-            name = step_name or func.__name__
-            logging.warning(f"⏩ Skipping step '{name}' (decorator override).")
-            return None
-
-        return wrapper
-
-    return decorator
+# def skip_step_decorator(step_name=None):
+#     """
+#     Decorator to always skip the decorated function.
+#     Intended for debugging: mark functions as 'no-op'.
+#     """
+#
+#     def decorator(func):
+#         @functools.wraps(func)
+#         def wrapper(*args, **kwargs):
+#             name = step_name or func.__name__
+#             logging.warning(f"⏩ Skipping step '{name}' (decorator override).")
+#             return None
+#
+#         return wrapper
+#
+#     return decorator
 
 
 SOURCE_URLS = {
@@ -126,6 +127,14 @@ def check_file_exists(fpath, error=True, context=""):
             raise FileNotFoundError(msg)
 
 
+def project_to_espg3577(gdf):
+    # Defensive: Project to Australian Albers (EPSG:3577) for area and centroid accuracy
+    if gdf.crs is None or gdf.crs.to_epsg() != 3577:
+        return gdf.to_crs(epsg=3577)
+    else:
+        return gdf
+
+
 def attach_sa2_centroids_to_metrics(config):
     """
     Merges accurate lat/lng centroids and Albers area from SA2 GeoJSON into the metrics CSV.
@@ -160,11 +169,7 @@ def attach_sa2_centroids_to_metrics(config):
     metrics["SA2_CODE_2021"] = clean_code_series(metrics["SA2_CODE_2021"], 9)
     gdf["SA2_CODE_2021"] = clean_code_series(gdf["SA2_CODE21"], 9)
 
-    # Defensive: Project to Australian Albers (EPSG:3577) for area and centroid accuracy
-    if gdf.crs is None or gdf.crs.to_epsg() != 3577:
-        gdf_proj = gdf.to_crs(epsg=3577)
-    else:
-        gdf_proj = gdf
+    gdf_proj = project_to_espg3577(gdf)
 
     # Compute centroids in projected CRS, then transform back to WGS84
     centroids_proj = gdf_proj.geometry.centroid
@@ -217,18 +222,15 @@ def attach_sa2_centroids_to_metrics(config):
 
 
 def attach_centroids_to_df(
-    df, geojson_path, code_col, out_lat="Latitude", out_lng="Longitude"
+    data_frame, geojson_path, code_col, out_lat="Latitude", out_lng="Longitude"
 ):
     gdf = gpd.read_file(geojson_path)
     geojson_code_col = "SA2_CODE21"
     gdf[geojson_code_col] = gdf[geojson_code_col].astype(str)
-    df.loc[:, code_col] = df[code_col].astype(str)
+    data_frame.loc[:, code_col] = data_frame[code_col].astype(str)
 
     # Project to projected CRS for centroid calculation
-    if gdf.crs is None or gdf.crs.to_epsg() != 3577:
-        gdf_proj = gdf.to_crs(epsg=3577)
-    else:
-        gdf_proj = gdf
+    gdf_proj = project_to_espg3577(gdf)
 
     centroids_proj = gdf_proj.geometry.centroid
     centroids_wgs = gpd.GeoSeries(centroids_proj, crs="EPSG:3577").to_crs(epsg=4326)
@@ -237,7 +239,7 @@ def attach_centroids_to_df(
     gdf[out_lat] = centroids_wgs.y
 
     # Merge by harmonized column names
-    merged = df.merge(
+    merged = data_frame.merge(
         gdf[[geojson_code_col, out_lat, out_lng]].rename(
             columns={geojson_code_col: code_col}
         ),
@@ -247,6 +249,11 @@ def attach_centroids_to_df(
     return merged
 
 
+def open_json(p):
+    with open(p, "r") as f:
+        return json.load(f)
+
+
 def merge_solar_metrics_with_geojson_sa2(
     csv_path: str, geojson_path: str, output_path: str
 ):
@@ -254,9 +261,7 @@ def merge_solar_metrics_with_geojson_sa2(
     Merges the SEIFA+metrics+centroids CSV with SA2 geojson, outputs a cleaned GeoJSON for Tableau/Kepler.
     """
     solar_df = pd.read_csv(csv_path, dtype=str)
-    with open(geojson_path, "r") as f:
-        geojson_data = json.load(f)
-    features = geojson_data["features"]
+    features = open_json(geojson_path)["features"]
     valid_features = [f for f in features if f.get("geometry") is not None]
     properties = [f["properties"] for f in valid_features]
     geometries = [shape(f["geometry"]) for f in valid_features]
@@ -349,7 +354,7 @@ def is_extracted(out_dir: Path, required_exts=None):
 
 
 def extract_zip_safe(zip_path: Path, out_dir: Path, required_exts=None):
-    t0 = time.perf_counter()
+    time_counter = time.perf_counter()
     # Skip if already extracted unless force
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -357,12 +362,14 @@ def extract_zip_safe(zip_path: Path, out_dir: Path, required_exts=None):
             z.extractall(out_dir)
         if required_exts and not is_extracted(out_dir, required_exts):
             logging.warning(f"❌ Extraction may be incomplete: {zip_path}")
-            return False, zip_path.name, time.perf_counter() - t0
-        logging.info(f"🗜️ Extracted {zip_path.name} in {time.perf_counter() - t0:.2f} s")
-        return True, zip_path.name, time.perf_counter() - t0
+            return False, zip_path.name, time.perf_counter() - time_counter
+        logging.info(
+            f"🗜️ Extracted {zip_path.name} in {time.perf_counter() - time_counter:.2f} s"
+        )
+        return True, zip_path.name, time.perf_counter() - time_counter
     except Exception as ex:
         logging.error(f"❌ Failed to extract {zip_path}: {ex}")
-        return False, zip_path.name, time.perf_counter() - t0
+        return False, zip_path.name, time.perf_counter() - time_counter
 
 
 def extract_all_zip_archives_parallel(
@@ -426,13 +433,15 @@ def convert_shapefiles_to_geojson_step(config):
 def generate_normalized_demographic_allocation(config):
     sa2_file = config["downloads"] / "SA2_2021_AUST.xlsx"
     output_csv = config["normalized"] / "sa2_allocations.csv"
-    df = pd.read_excel(sa2_file, dtype=str)
+    data_frame = pd.read_excel(sa2_file, dtype=str)
     # Enforce uniqueness by join key before writing
-    df = ensure_unique(df, "SA2_CODE_2021", "alloc")
-    write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="alloc")
+    data_frame = ensure_unique(data_frame, "SA2_CODE_2021", "alloc")
+    write_table(
+        output_csv, data_frame, join_key="SA2_CODE_2021", pre_merge_name="alloc"
+    )
 
 
-@skip_step_decorator("download_all_sources")
+# @skip_step_decorator("download_all_sources")
 def download_all_sources(config):
     download_all(sources=SOURCE_URLS, download_dir=config["downloads"])
 
@@ -446,10 +455,10 @@ def extract_mb_population_from_counts_xlsx(config, min_population=1):
             f"Required file not found: {mb_counts_path}. Download mesh block counts first."
         )
 
-    xl = pd.ExcelFile(mb_counts_path)
-    sheet_candidates = [s for s in xl.sheet_names if "Table" in s]
+    excel = pd.ExcelFile(mb_counts_path)
+    sheet_candidates = [s for s in excel.sheet_names if "Table" in s]
     sheet_name = sheet_candidates[0]
-    df_counts = xl.parse(sheet_name, header=6)
+    df_counts = excel.parse(sheet_name, header=6)
     df_counts = df_counts.rename(
         columns={
             "MB_CODE_2021": "MB_CODE_2021",
@@ -492,7 +501,7 @@ def add_mb_centroids_to_population(config):
         raise FileNotFoundError("Required input missing for centroid calculation.")
 
     mb_gdf = gpd.read_file(mb_geojson)
-    mb_pop = pd.read_csv(pop_path, dtype={"MB_CODE_2021": str})
+    # mb_pop = pd.read_csv(pop_path, dtype={"MB_CODE_2021": str})
 
     # Project to Australian Albers (EPSG:3577) for centroids
     if mb_gdf.crs is None or mb_gdf.crs.to_epsg() != 3577:
@@ -635,14 +644,17 @@ def convert_shapefiles_to_geojson(
 
     conversion_errors = []
 
-    def is_valid_geojson(path: Path):
-        if not path.exists() or path.stat().st_size < 100:
+    def is_valid_geojson(p: Path):
+        if not p.exists() or p.stat().st_size < 100:
             return False
         try:
-            with open(path, "r") as f:
-                js = json.load(f)
+            js = open_json(p)
             return js.get("type") == "FeatureCollection" and "features" in js
-        except Exception:
+        except Exception as feature_exception:
+            logging.error(
+                f"Geojson validity check failed due to missing or incorrect FeatureCollection",
+                feature_exception,
+            )
             return False
 
     def convert(shp_file: Path):
@@ -664,12 +676,11 @@ def convert_shapefiles_to_geojson(
             logging.info(
                 f"🗺️ Converted {shp_file.name} → {out_file.name} ({len(gdf)} features)"
             )
-        except Exception as e:
+        except Exception as shape_file_exception:
             logging.info(
-                f"❌ Failed conversion: {shp_file} → {out_file}, Error: {e}",
-                level="error",
+                f"❌ Failed conversion: {shp_file} → {out_file}, Error: {shape_file_exception}"
             )
-            conversion_errors.append((shp_file, str(e)))
+            conversion_errors.append((shp_file, str(shape_file_exception)))
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         list(
@@ -691,11 +702,12 @@ def download_all(
     download_dir: Path,
     max_retries: int = 5,
 ):
-    def is_valid_zip(path: Path) -> bool:
+    def is_valid_zip(p: Path) -> bool:
         try:
-            with zipfile.ZipFile(path, "r") as z:
+            with zipfile.ZipFile(p, "r") as z:
                 return z.testzip() is None
-        except Exception:
+        except Exception as zip_exception:
+            logging.error(f"Attempt to extract failed", zip_exception)
             return False
 
     def get_session() -> requests.Session:
@@ -720,7 +732,6 @@ def download_all(
         filename = download_dir / Path(parsed_url.path).name
         tasks.append((label, url, filename))
 
-    # Add progress bar here
     total = len(tasks)
     with tqdm(total=total, desc="Downloading files", ncols=90, unit="file") as pbar:
         for i, (label, url, filename) in enumerate(tasks, start=1):
@@ -734,10 +745,10 @@ def download_all(
                     if filename.suffix.lower() == ".zip" and not is_valid_zip(filename):
                         raise IOError("Downloaded ZIP is corrupt or incomplete.")
                     break
-                except Exception as e:
+                except Exception as file_exception:
                     logging.info(
                         f"⚠️ Attempt {attempt} failed for {filename.name}: {e}",
-                        level="warning",
+                        file_exception,
                     )
                     if filename.exists():
                         try:
@@ -745,12 +756,12 @@ def download_all(
                         except Exception as cleanup_err:
                             logging.info(
                                 f"⚠️ Could not remove failed file: {cleanup_err}",
-                                level="warning",
+                                file_exception,
                             )
                     time.sleep(2 * attempt)
             else:
                 logging.info(
-                    f"❌ Exhausted retries for: {filename.name}", level="error"
+                    f"❌ Exhausted retries for: {filename.name}", file_exception
                 )
                 raise RuntimeError(f"Failed to download valid file from: {url}")
             pbar.update(1)
@@ -769,104 +780,77 @@ def ensure_xls_extensions(config):
             logging.warning(f"⚠️ Missing both {f_no_ext.name} and {f_ext.name}")
 
 
-def load_excel_with_postcode_col(
-    path, sheet=None, expected="postcode", max_headers=8, dtype=str
-):
-    """
-    Try loading an Excel file, searching up to max_headers rows for a header containing expected string.
-    Returns: (DataFrame, detected_postcode_col_name)
-    Raises KeyError if not found.
-    """
-    xl = pd.ExcelFile(path)
-    if sheet is None:
-        sheet = xl.sheet_names[0]
-    for header in range(max_headers):
-        df = xl.parse(sheet, header=header, dtype=dtype)
-        cols = [str(c).lower() for c in df.columns]
-        match_cols = [c for c in df.columns if expected in str(c).lower()]
-        if match_cols:
-            pc_col = match_cols[0]
-            xl.close()
-            return df, pc_col
-    # If nothing matched
-    logging.error(
-        f"No column containing '{expected}' found in Excel file: {path}, "
-        f"sheet: {sheet}, checked first {max_headers} header rows. "
-        f"Columns last tried: {list(df.columns)}"
-    )
-    xl.close()
-    raise KeyError(
-        f"No column containing '{expected}' found in Excel file: {path}, "
-        f"sheet: {sheet}. Columns last tried: {list(df.columns)}"
-    )
-
-
 # -------------------------------------------------------------------
 # Util: Standardized Table Write with Diagnostics
-def write_table(filepath, df, filetype="csv", join_key=None, pre_merge_name=None):
+def write_table(
+    filepath, data_frame, filetype="csv", join_key=None, pre_merge_name=None
+):
     dirpath = os.path.dirname(filepath)
-    tempname = None
+    temp_name = None
     # Diagnostics: enforce uniqueness before save if join_key provided
     if join_key:
-        if not df[join_key].is_unique:
+        if not data_frame[join_key].is_unique:
             logging.warning(
                 f"⚠️ [{pre_merge_name or filepath}] has duplicates on {join_key}: Fixing by keeping first occurrence."
             )
-            df = df.drop_duplicates(subset=[join_key], keep="first")
-        assert df[
+            data_frame = data_frame.drop_duplicates(subset=[join_key], keep="first")
+        assert data_frame[
             join_key
         ].is_unique, f"{filepath}: not unique by {join_key} after deduplication!"
     try:
         with tempfile.NamedTemporaryFile(
             "w", delete=False, dir=dirpath, suffix=".tmp"
         ) as tf:
-            tempname = tf.name
+            temp_name = tf.name
             if filetype == "csv":
-                df.to_csv(tf, index=False)
+                data_frame.to_csv(tf, index=False)
             elif filetype == "parquet":
-                df.to_parquet(tf, index=False)
+                data_frame.to_parquet(tf, index=False)
             elif filetype == "json":
-                df.to_json(tf, orient="records")
+                data_frame.to_json(tf, orient="records")
             elif filetype == "xlsx":
-                df.to_excel(tf, index=False)
+                data_frame.to_excel(tf, index=False)
             else:
                 raise ValueError(f"Unsupported filetype: {filetype}")
             tf.flush()
             os.fsync(tf.fileno())
-        os.replace(tempname, filepath)
-    except Exception as e:
-        if tempname and os.path.exists(tempname):
-            os.unlink(tempname)
-        logging.error(f"❌ Failed to write {filepath}: {e}\n{traceback.format_exc()}")
+        os.replace(temp_name, filepath)
+    except Exception as file_write_exception:
+        if temp_name and os.path.exists(temp_name):
+            os.unlink(temp_name)
+        logging.error(
+            f"❌ Failed to write {filepath}: {file_write_exception}\n{traceback.format_exc()}"
+        )
     if join_key:
         logging.info(
-            f"📝 {filepath}: {join_key} unique values: {df[join_key].nunique()}, Rows: {len(df)}"
+            f"📝 {filepath}: {join_key} unique values: {data_frame[join_key].nunique()}, Rows: {len(data_frame)}"
         )
-        if "Population" in df.columns:
+        # noinspection DuplicatedCode
+        if "Population" in data_frame.columns:
             logging.info(
-                f"📝 {filepath}: Population sum: {df['Population'].astype(float).sum():,.0f}"
+                f"📝 {filepath}: Population sum: {data_frame['Population'].astype(float).sum():,.0f}"
             )
-        if "Dwelling_Count" in df.columns:
+        if "Dwelling_Count" in data_frame.columns:
             logging.info(
-                f"📝 {filepath}: Dwellings sum: {df['Dwelling_Count'].astype(float).sum():,.0f}"
+                f"📝 {filepath}: Dwellings sum: {data_frame['Dwelling_Count'].astype(float).sum():,.0f}"
             )
-        if "Small_Solar_Installations" in df.columns:
+        if "Small_Solar_Installations" in data_frame.columns:
             logging.info(
-                f"📝 {filepath}: Solar Installations sum: {df['Small_Solar_Installations'].astype(float).sum():,.0f}"
+                f"📝 {filepath}: Solar Installations sum: {data_frame['Small_Solar_Installations'].astype(float).sum():,.0f}"
             )
 
 
 # -------------------------------------------------------------------
 # Util: Pre/Post-merge diagnostics and collapse
-def ensure_unique(df, key, name):
+def ensure_unique(data_frame, key, name):
     """Enforces uniqueness, logs, collapses as needed."""
-    if not df[key].is_unique:
+    if not data_frame[key].is_unique:
         logging.warning(
             f"⚠️ [{name}] has duplicates on {key}: Fixing by keeping first occurrence."
         )
-        df = df.drop_duplicates(subset=[key], keep="first")
-    assert df[key].is_unique, f"{name} not unique by {key} after deduplication!"
-    return df
+        data_frame = data_frame.drop_duplicates(subset=[key], keep="first")
+    assert data_frame[key].is_unique, f"{name} not unique by {key} after deduplication!"
+    return data_frame
 
 
 def merge_unique(left, right, on, left_name, right_name, result_name, how="left"):
@@ -889,6 +873,7 @@ def merge_unique(left, right, on, left_name, right_name, result_name, how="left"
 # Patch for all merge operations: always deduplicate and diagnose
 def merge_and_log(left, right, on, left_name, right_name, result_name, how="left"):
     merged = merge_unique(left, right, on, left_name, right_name, result_name, how=how)
+    # noinspection DuplicatedCode
     if "Population" in merged.columns:
         logging.info(
             f"📝 {result_name}: Population sum: {merged['Population'].astype(float).sum():,.0f}"
@@ -906,44 +891,51 @@ def merge_and_log(left, right, on, left_name, right_name, result_name, how="left
 
 def meshblock_crosswalk(
     config,
-    required_geos=["SA2_CODE_2021", "POA_CODE_2021", "LGA_CODE_2021", "SAL_CODE_2021"],
+    required_geos=None,
 ):
+    if required_geos is None:
+        required_geos = [
+            "SA2_CODE_2021",
+            "POA_CODE_2021",
+            "LGA_CODE_2021",
+            "SAL_CODE_2021",
+        ]
     mb_path = config["downloads"] / "MB_2021_AUST.xlsx"
     check_file_exists(mb_path, context="meshblock_crosswalk")
-    df = pd.read_excel(mb_path, dtype=str)
-    df.columns = [c.strip().upper() for c in df.columns]
+    data_frame = pd.read_excel(mb_path, dtype=str)
+    data_frame.columns = [c.strip().upper() for c in data_frame.columns]
     # If any geo code is missing, try to patch it from other sources
     patched = False
-    if "POA_CODE_2021" not in df.columns:
+    if "POA_CODE_2021" not in data_frame.columns:
         poa_path = config["downloads"] / "POA_2021_AUST.xlsx"
         check_file_exists(poa_path, context="meshblock_crosswalk-POA")
         poa_df = pd.read_excel(poa_path, dtype=str)
         poa_df.columns = [c.strip().upper() for c in poa_df.columns]
         if {"MB_CODE_2021", "POA_CODE_2021"}.issubset(poa_df.columns):
-            df = df.merge(
+            data_frame = data_frame.merge(
                 poa_df[["MB_CODE_2021", "POA_CODE_2021"]], on="MB_CODE_2021", how="left"
             )
             patched = True
         else:
             logging.warning("POA_2021_AUST.xlsx missing expected columns.")
-    if "LGA_CODE_2021" not in df.columns:
+    if "LGA_CODE_2021" not in data_frame.columns:
         lga_path = config["downloads"] / "LGA_2021_AUST.xlsx"
         check_file_exists(lga_path, context="meshblock_crosswalk-LGA")
         lga_df = pd.read_excel(lga_path, dtype=str)
         lga_df.columns = [c.strip().upper() for c in lga_df.columns]
         if {"MB_CODE_2021", "LGA_CODE_2021"}.issubset(lga_df.columns):
-            df = df.merge(
+            data_frame = data_frame.merge(
                 lga_df[["MB_CODE_2021", "LGA_CODE_2021"]], on="MB_CODE_2021", how="left"
             )
             patched = True
         else:
             logging.warning("LGA_2021_AUST.xlsx missing expected columns.")
-    if "SAL_CODE_2021" not in df.columns:
+    if "SAL_CODE_2021" not in data_frame.columns:
         mb_sal_lookup = config["normalized"] / "mb_sal_lookup.csv"
         check_file_exists(mb_sal_lookup, context="meshblock_crosswalk-SAL")
         sal_df = pd.read_csv(mb_sal_lookup, dtype=str)
         if {"MB_CODE_2021", "SAL_CODE_2021"}.issubset(sal_df.columns):
-            df = df.merge(
+            data_frame = data_frame.merge(
                 sal_df[["MB_CODE_2021", "SAL_CODE_2021", "SAL_NAME_2021"]],
                 on="MB_CODE_2021",
                 how="left",
@@ -952,17 +944,17 @@ def meshblock_crosswalk(
         else:
             logging.warning("mb_sal_lookup.csv missing expected columns.")
     # Final check
-    missing = [geo for geo in required_geos if geo not in df.columns]
+    missing = [geo for geo in required_geos if geo not in data_frame.columns]
     if missing:
         raise KeyError(
             f"meshblock_crosswalk: Still missing required geographies: {missing}"
         )
     out_csv = config["normalized"] / "mb_crosswalk_complete.csv"
-    df[required_geos + ["MB_CODE_2021"]].to_csv(out_csv, index=False)
+    data_frame[required_geos + ["MB_CODE_2021"]].to_csv(out_csv, index=False)
     logging.info(
         f"✅ Meshblock crosswalk written: {out_csv.resolve()} | Patched: {patched}"
     )
-    return df
+    return data_frame
 
 
 def clean_code_series(series, expected_length):
@@ -1066,22 +1058,22 @@ def add_lga_crosswalk_to_allocations(config):
     lga_alloc_path = config["downloads"] / "LGA_2021_AUST.xlsx"
     output_path = config["normalized"] / "sa2_allocations.csv"
 
-    def validate_excel_file(path, context="", min_bytes=1024, must_have_sheets=None):
+    def validate_excel_file(p, context="", min_bytes=1024, must_have_sheets=None):
         """Check file exists, is a valid Excel, and optionally has required sheets."""
-        path = Path(path)
-        if not path.exists():
-            raise FileNotFoundError(f"[{context}] File not found: {path}")
-        if path.stat().st_size < min_bytes:
-            raise IOError(f"[{context}] File too small or likely incomplete: {path}")
+        p = Path(p)
+        if not p.exists():
+            raise FileNotFoundError(f"[{context}] File not found: {p}")
+        if p.stat().st_size < min_bytes:
+            raise IOError(f"[{context}] File too small or likely incomplete: {p}")
         try:
-            xl = pd.ExcelFile(path)
+            excel = pd.ExcelFile(p)
             if must_have_sheets:
-                missing = [s for s in must_have_sheets if s not in xl.sheet_names]
+                missing = [s for s in must_have_sheets if s not in excel.sheet_names]
                 if missing:
                     raise ValueError(f"[{context}] Missing required sheets: {missing}")
-            xl.close()
-        except Exception as e:
-            raise IOError(f"[{context}] Cannot read Excel: {path}\n{e}")
+            excel.close()
+        except Exception as excel_exception:
+            raise IOError(f"[{context}] Cannot read Excel: {p}\n{excel_exception}")
 
     # --- Robust file validation ---
     validate_excel_file(mb_sa2_path, "add_lga_crosswalk_to_allocations:MB")
@@ -1092,9 +1084,9 @@ def add_lga_crosswalk_to_allocations(config):
     mb_lga = pd.read_excel(lga_alloc_path, dtype=str)
 
     # --- Column normalization ---
-    for df in (mb_sa2, mb_lga):
-        for c in df.columns:
-            df[c] = df[c].str.strip()
+    for data_frame in (mb_sa2, mb_lga):
+        for c in data_frame.columns:
+            data_frame[c] = data_frame[c].str.strip()
 
     cross = mb_sa2[["MB_CODE_2021", "SA2_CODE_2021"]].merge(
         mb_lga[["MB_CODE_2021", "LGA_CODE_2021", "LGA_NAME_2021"]],
@@ -1147,12 +1139,12 @@ def join_seifa_metrics(
     seifa_value_cols: list = None,
     diagnostics: bool = True,
 ) -> pd.DataFrame:
-    def get_sa2_code_column(df):
+    def get_sa2_code_column(data_frame):
         for col in ("SA2_CODE_2021", "SA2_CODE"):
-            if col in df.columns:
+            if col in data_frame.columns:
                 return col
         raise KeyError(
-            f"Neither 'SA2_CODE_2021' nor 'SA2_CODE' found in columns: {df.columns}"
+            f"Neither 'SA2_CODE_2021' nor 'SA2_CODE' found in columns: {data_frame.columns}"
         )
 
     # --- Dynamically resolve join columns
@@ -1185,8 +1177,8 @@ def generate_seifa_sa2_2021(config):
         / "Statistical%20Area%20Level%202%2C%20Indexes%2C%20SEIFA%202021.xlsx"
     )
     output_csv = config["normalized"] / "seifa_sa2_2021.csv"
-    df = pd.read_excel(seifa_xlsx, sheet_name="Table 1", header=5, dtype=str)
-    original_columns = df.columns.tolist()
+    data_frame = pd.read_excel(seifa_xlsx, sheet_name="Table 1", header=5, dtype=str)
+    original_columns = data_frame.columns.tolist()
     expected_columns = {
         "SA2_CODE_2021": original_columns[0],
         "SA2_NAME": original_columns[1],
@@ -1200,40 +1192,38 @@ def generate_seifa_sa2_2021(config):
         "IEO_DECILE": original_columns[9],
         "Population": original_columns[10],
     }
-    df = df[list(expected_columns.values())]
-    df.columns = list(expected_columns.keys())
-    df["SA2_CODE_2021"] = df["SA2_CODE_2021"].astype(str).str.zfill(9)
-    for col in df.columns:
+    data_frame = data_frame[list(expected_columns.values())]
+    data_frame.columns = list(expected_columns.keys())
+    data_frame["SA2_CODE_2021"] = data_frame["SA2_CODE_2021"].astype(str).str.zfill(9)
+    for col in data_frame.columns:
         if col != "SA2_CODE_2021" and col != "SA2_NAME":
-            df[col] = pd.to_numeric(df[col], errors="coerce")
+            data_frame[col] = pd.to_numeric(data_frame[col], errors="coerce")
 
-    df = df[df["Population"] > 0]
-    df = df[df["SA2_CODE_2021"].notnull()]
-    df = df.drop(columns=["SA2_NAME"])
-    df = ensure_unique(df, "SA2_CODE_2021", "seifa")
-    write_table(output_csv, df, join_key="SA2_CODE_2021", pre_merge_name="seifa")
-    logging.info(f"✅ SA2 SEIFA parsed and corrected: {output_csv} ({len(df)})")
-    return df
+    data_frame = data_frame[data_frame["Population"] > 0]
+    data_frame = data_frame[data_frame["SA2_CODE_2021"].notnull()]
+    data_frame = data_frame.drop(columns=["SA2_NAME"])
+    data_frame = ensure_unique(data_frame, "SA2_CODE_2021", "seifa")
+    write_table(
+        output_csv, data_frame, join_key="SA2_CODE_2021", pre_merge_name="seifa"
+    )
+    logging.info(f"✅ SA2 SEIFA parsed and corrected: {output_csv} ({len(data_frame)})")
+    return data_frame
 
 
 def merge_solar_metrics_with_geojson(csv_path, geojson_path, output_path):
     solar_df = pd.read_csv(csv_path)
-
-    with open(geojson_path, "r") as f:
-        geojson_data = json.load(f)
+    geojson_data = open_json(geojson_path)
     features = geojson_data["features"]
     valid_features = [f for f in features if f.get("geometry") is not None]
     properties = [f["properties"] for f in valid_features]
     geometries = [shape(f["geometry"]) for f in valid_features]
     geo_df = gpd.GeoDataFrame(properties, geometry=geometries)
-
     geo_df["SA1_CODE_2021"] = (
         geo_df["SA1_CODE21"].astype(str).str.zfill(11)
         if "SA1_CODE21" in geo_df.columns
         else geo_df.iloc[:, 0].astype(str).str.zfill(11)
     )
     solar_df["SA1_CODE_2021"] = solar_df["SA1_CODE_2021"].astype(str).str.zfill(11)
-
     merged = geo_df.merge(solar_df, on="SA1_CODE_2021", how="left")
 
     # Keep only core codes, names, totals, SEIFA, geometry
@@ -1277,7 +1267,7 @@ def merge_solar_metrics_with_geojson(csv_path, geojson_path, output_path):
 
 
 def spatial_point_in_polygon_join(mb_csv_path, sal_geojson_path, out_csv_path):
-    TARGET_CRS = "EPSG:3577"
+    target_crs = "EPSG:3577"
     start_time = time.time()
     logging.info("⏳ Starting spatial join: MB → SAL")
 
@@ -1312,12 +1302,12 @@ def spatial_point_in_polygon_join(mb_csv_path, sal_geojson_path, out_csv_path):
         raise Exception("❌ SAL code/name columns not found!")
 
     # Reproject to target CRS
-    if mb_gdf.crs != TARGET_CRS:
-        mb_gdf = mb_gdf.to_crs(TARGET_CRS)
-    if sal_gdf.crs != TARGET_CRS:
-        sal_gdf = sal_gdf.to_crs(TARGET_CRS)
+    if mb_gdf.crs != target_crs:
+        mb_gdf = mb_gdf.to_crs(target_crs)
+    if sal_gdf.crs != target_crs:
+        sal_gdf = sal_gdf.to_crs(target_crs)
 
-    logging.info(f"🌐 CRS transformed to {TARGET_CRS}")
+    logging.info(f"🌐 CRS transformed to {target_crs}")
 
     # Ensure geometry is Points
     if not all(mb_gdf.geometry.type == "Point"):
@@ -1420,8 +1410,8 @@ def integrate_sa2_seifa_to_sa2(config):
     seifa = pd.read_csv(seifa_path, dtype=str)
     metrics = pd.read_csv(metrics_path, dtype=str)
     alloc = pd.read_csv(alloc_path, dtype=str)
-    for df, name in [(seifa, "seifa"), (metrics, "metrics"), (alloc, "alloc")]:
-        df = ensure_unique(df, "SA2_CODE_2021", name)
+    for data_frame, name in [(seifa, "seifa"), (metrics, "metrics"), (alloc, "alloc")]:
+        ensure_unique(data_frame, "SA2_CODE_2021", name)
     # Merge pattern
     merged = merge_and_log(
         alloc, metrics, "SA2_CODE_2021", "alloc", "metrics", "alloc+metrics"
@@ -1499,14 +1489,16 @@ def generate_demographic_profile_sa2(config):
         )
 
     def canonicalize_totals(
-        df,
+        data_frame,
         code_col,
         value_col,
         total_keys=("Persons", "Total", "All", "", None, np.nan),
     ):
         # Remove all rows with breakdowns except for "total"/"persons"
-        breakdown_cols = [c for c in df.columns if c not in (code_col, value_col)]
-        result = df.copy()
+        breakdown_cols = [
+            c for c in data_frame.columns if c not in (code_col, value_col)
+        ]
+        result = data_frame.copy()
         for col in breakdown_cols:
             result = result[result[col].isin(total_keys)]
         # Now, ensure one row per code
@@ -1623,25 +1615,28 @@ def generate_sres_sa2_installations(config):
     )
 
     # ---- Robust loader for SRES file in wide format ----
-    def load_sres_postcode_wide_xls(path, max_header_rows=10, dtype=str):
-        xl = pd.ExcelFile(path)
-        sheet = xl.sheet_names[0]
+    def load_sres_postcode_wide_xls(p, max_header_rows=10, dtype=str):
+        excel = pd.ExcelFile(p)
+        data = []
+        data_frame = pd.DataFrame(data)
+        sheet = excel.sheet_names[0]
         for header in range(max_header_rows):
-            df = xl.parse(sheet, header=header, dtype=dtype)
-            cols = [str(c) for c in df.columns]
+            data_frame = excel.parse(sheet, header=header, dtype=dtype)
+            cols = [str(c) for c in data_frame.columns]
             pc_cols = [c for c in cols if "postcode" in c.lower()]
             if pc_cols:
                 col = pc_cols[0]
-                vals = df[col].astype(str).str.extract(r"(\d{4})")[0].dropna()
-                if len(vals) > 0.5 * len(df):
-                    xl.close()
+                vals = data_frame[col].astype(str).str.extract(r"(\d{4})")[0].dropna()
+                if len(vals) > 0.5 * len(data_frame):
+                    excel.close()
                     logging.info(
-                        f"Detected postcode column: '{col}' (header row: {header}) in {path}"
+                        f"Detected postcode column: '{col}' (header row: {header}) in {p}"
                     )
-                    return df, col
-        xl.close()
+                    return data_frame, col
+        excel.close()
+
         raise KeyError(
-            f"No suitable postcode column found in SRES XLS: {path}. Columns tried: {list(df.columns)}"
+            f"No suitable postcode column found in SRES XLS: {p}. Columns tried: {list(data_frame.columns)}"
         )
 
     sres_df, postcode_col = load_sres_postcode_wide_xls(
@@ -1715,26 +1710,24 @@ def generate_sres_sa2_installations(config):
     # ---- Core logic: precise allocation (no silent loss) ----
     allocation_rows = []
     unallocated_rows = []
-    allocation_rows = []
-    unallocated_rows = []
 
     for idx, row in sres_df.iterrows():
-        pc = row[postcode_col]
+        post_code = row[postcode_col]
         total_installs = row["Small_Solar_Installations"]
-        allocations = crosswalk[crosswalk["POSTCODE"] == pc]
+        allocations = crosswalk[crosswalk["POSTCODE"] == post_code]
         if allocations.empty:
             unallocated_rows.append(
                 {
                     "SA2_CODE_2021": "Unallocated",
                     "Small_Solar_Installations": total_installs,
-                    "POSTCODE": pc,
+                    "POSTCODE": post_code,
                 }
             )
         else:
             frac_total = allocations["allocation_fraction"].sum()
             if frac_total > 1.0001:
                 logging.warning(
-                    f"⚠️ Allocation fractions for postcode {pc} sum to {frac_total}, which is >1. Fix your crosswalk."
+                    f"⚠️ Allocation fractions for postcode {post_code} sum to {frac_total}, which is >1. Fix your crosswalk."
                 )
             allocated = 0
             for _, alloc in allocations.iterrows():
@@ -1745,7 +1738,7 @@ def generate_sres_sa2_installations(config):
                     {
                         "SA2_CODE_2021": sa2,
                         "Small_Solar_Installations": allocated_count,
-                        "POSTCODE": pc,
+                        "POSTCODE": post_code,
                     }
                 )
                 allocated += allocated_count
@@ -1755,7 +1748,7 @@ def generate_sres_sa2_installations(config):
                     {
                         "SA2_CODE_2021": "Unallocated",
                         "Small_Solar_Installations": remainder,
-                        "POSTCODE": pc,
+                        "POSTCODE": post_code,
                     }
                 )
 
@@ -1936,72 +1929,78 @@ def generate_metrics_table_sa2(config):
     return output_csv
 
 
+def parse_cer_xls(xls_path: Path, cer_xls_label: str) -> pd.DataFrame:
+    # Use the correct header row (row index 3)
+    data_frame = pd.read_excel(xls_path, header=3)
+    data_frame.columns = [str(col).strip() for col in data_frame.columns]
+
+    # Detect and rename Accreditation Code
+    acc_code_col = next(
+        (
+            col
+            for col in data_frame.columns
+            if "accreditation" in col.lower() and "code" in col.lower()
+        ),
+        None,
+    )
+    if not acc_code_col:
+        raise KeyError("Accreditation_Code column could not be located.")
+    data_frame = data_frame.rename(columns={acc_code_col: "Accreditation_Code"})
+
+    # Detect and rename Installed Capacity
+    capacity_col = next(
+        (col for col in data_frame.columns if "capacity" in col.lower()), None
+    )
+    if not capacity_col:
+        raise KeyError("Installed_Capacity_MW column could not be located.")
+    data_frame = data_frame.rename(columns={capacity_col: "Installed_Capacity_MW"})
+
+    # Defensive column remapping
+    col_map = {
+        "Power station name": "Station_Name",
+        "State": "State",
+        "Postcode": "Postcode",
+        "Fuel source(s)": "Fuel_Sources",
+        "Accreditation start date": "Start_Date",
+        "Suspension status": "Suspension_Status",
+        "Baseline (MWh)": "Baseline_MWh",
+        "Comment": "Comment",
+    }
+
+    # Only keep known/valid columns
+    valid_cols = [col for col in col_map if col in data_frame.columns]
+    data_frame = data_frame[
+        ["Accreditation_Code", "Installed_Capacity_MW"] + valid_cols
+    ]
+    data_frame = data_frame.rename(
+        columns={k: v for k, v in col_map.items() if k in data_frame.columns}
+    )
+
+    # Add derived and metadata columns
+    data_frame["Data_Source"] = cer_xls_label
+    data_frame["Installed_Capacity_kW"] = (
+        pd.to_numeric(data_frame["Installed_Capacity_MW"], errors="coerce") * 1000
+    ).round(2)
+    data_frame["Postcode"] = data_frame["Postcode"].astype(str).str.zfill(4)
+
+    # Remove obviously invalid Accreditation Codes
+    data_frame = data_frame[data_frame["Accreditation_Code"].notnull()]
+    data_frame = data_frame[data_frame["Accreditation_Code"].astype(str).str.len() > 2]
+    data_frame = data_frame[
+        ~data_frame["Accreditation_Code"].astype(str).str.match(r"\d{4}-\d{2}-\d{2}")
+    ]
+
+    # Clean whitespace
+    if "Station_Name" in data_frame.columns:
+        data_frame["Station_Name"] = data_frame["Station_Name"].astype(str).str.strip()
+    if "Fuel_Sources" in data_frame.columns:
+        data_frame["Fuel_Sources"] = data_frame["Fuel_Sources"].astype(str).str.strip()
+
+    return data_frame
+
+
 def generate_unified_large_scale_solar_summary(config):
     summary_frames = []
-
-    def parse_cer_xls(path: Path, label: str) -> pd.DataFrame:
-
-        # Use the correct header row (row index 3)
-        df = pd.read_excel(path, header=3)
-        df.columns = [str(col).strip() for col in df.columns]
-
-        # Detect and rename Accreditation Code
-        acc_code_col = next(
-            (
-                col
-                for col in df.columns
-                if "accreditation" in col.lower() and "code" in col.lower()
-            ),
-            None,
-        )
-        if not acc_code_col:
-            raise KeyError("Accreditation_Code column could not be located.")
-        df = df.rename(columns={acc_code_col: "Accreditation_Code"})
-
-        # Detect and rename Installed Capacity
-        capacity_col = next(
-            (col for col in df.columns if "capacity" in col.lower()), None
-        )
-        if not capacity_col:
-            raise KeyError("Installed_Capacity_MW column could not be located.")
-        df = df.rename(columns={capacity_col: "Installed_Capacity_MW"})
-
-        # Defensive column remapping
-        col_map = {
-            "Power station name": "Station_Name",
-            "State": "State",
-            "Postcode": "Postcode",
-            "Fuel source(s)": "Fuel_Sources",
-            "Accreditation start date": "Start_Date",
-            "Suspension status": "Suspension_Status",
-            "Baseline (MWh)": "Baseline_MWh",
-            "Comment": "Comment",
-        }
-
-        # Only keep known/valid columns
-        valid_cols = [col for col in col_map if col in df.columns]
-        df = df[["Accreditation_Code", "Installed_Capacity_MW"] + valid_cols]
-        df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns})
-
-        # Add derived and metadata columns
-        df["Data_Source"] = label
-        df["Installed_Capacity_kW"] = (
-            pd.to_numeric(df["Installed_Capacity_MW"], errors="coerce") * 1000
-        ).round(2)
-        df["Postcode"] = df["Postcode"].astype(str).str.zfill(4)
-
-        # Remove obviously invalid Accreditation Codes
-        df = df[df["Accreditation_Code"].notnull()]
-        df = df[df["Accreditation_Code"].astype(str).str.len() > 2]
-        df = df[~df["Accreditation_Code"].astype(str).str.match(r"\d{4}-\d{2}-\d{2}")]
-
-        # Clean whitespace
-        if "Station_Name" in df.columns:
-            df["Station_Name"] = df["Station_Name"].astype(str).str.strip()
-        if "Fuel_Sources" in df.columns:
-            df["Fuel_Sources"] = df["Fuel_Sources"].astype(str).str.strip()
-
-        return df
 
     sources = [
         (
@@ -2011,12 +2010,12 @@ def generate_unified_large_scale_solar_summary(config):
         ),
         (config["downloads"] / "power-stations-and-projects-status.xls", "CER Status"),
     ]
-    for path, label in sources:
-        if path.exists():
+    for xls_path, cer_xls_label in sources:
+        if xls_path.exists():
             try:
-                summary_frames.append(parse_cer_xls(path, label))
-            except Exception as e:
-                logging.error(f"Failed parsing {path}: {e}")
+                summary_frames.append(parse_cer_xls(xls_path, cer_xls_label))
+            except Exception as parse_exception:
+                logging.error(f"Failed parsing {xls_path}: {parse_exception}")
 
     if not summary_frames:
         raise FileNotFoundError("No valid large-scale CER source files parsed.")
@@ -2056,17 +2055,20 @@ def patch_unmapped_postcodes_with_poa(config):
     if not poa_geojson.exists() or not sa2_geojson.exists():
         raise FileNotFoundError("POA or SA2 GeoJSON missing.")
 
-    df = pd.read_csv(unmapped_csv, dtype=str)
-    postcode_col = next((c for c in df.columns if "post" in c.lower()), None)
+    data_frame = pd.read_csv(unmapped_csv, dtype=str)
+    postcode_col = next((c for c in data_frame.columns if "post" in c.lower()), None)
     if postcode_col is None:
         raise KeyError(
-            f"Could not find postcode column in unmapped CSV: {list(df.columns)}"
+            f"Could not find postcode column in unmapped CSV: {list(data_frame.columns)}"
         )
 
-    df[postcode_col] = df[postcode_col].astype(str).str.zfill(4)
-    input_postcodes = set(df[postcode_col])
+    data_frame[postcode_col] = data_frame[postcode_col].astype(str).str.zfill(4)
+    input_postcodes = set(data_frame[postcode_col])
     installs_map = dict(
-        zip(df[postcode_col], df.get("Small_Solar_Installations", [0] * len(df)))
+        zip(
+            data_frame[postcode_col],
+            data_frame.get("Small_Solar_Installations", [0] * len(data_frame)),
+        )
     )
 
     # -- Try POA centroid mapping
@@ -2081,7 +2083,10 @@ def patch_unmapped_postcodes_with_poa(config):
         poa_row = poa_gdf[poa_gdf["POA_CODE21"] == postcode]
         try:
             installs = int(round(float(installs_map.get(postcode, 0) or 0)))
-        except Exception:
+        except Exception as install_exception:
+            logging.error(
+                f"There was an issue registering installations!", install_exception
+            )
             installs = 0
 
         if not poa_row.empty:
@@ -2122,7 +2127,10 @@ def patch_unmapped_postcodes_with_poa(config):
         for postcode in input_postcodes - mapped_by_poa:
             try:
                 installs = int(round(float(installs_map.get(postcode, 0) or 0)))
-            except Exception:
+            except Exception as install_exception:
+                logging.error(
+                    f"There was an issue registering installations", install_exception
+                )
                 installs = 0
             subset = mat_proc[mat_proc["postcode"] == postcode]
             unique_sa2s = subset["SA2_CODE_2021"].unique()
@@ -2161,7 +2169,7 @@ def patch_unmapped_postcodes_with_poa(config):
     out_df.to_csv(output_csv, index=False)
 
     # Diagnostics
-    total = len(input_postcodes)
+    # total = len(input_postcodes)
     poa_mapped = len(mapped_by_poa)
     matproc_mapped = len(mapped_by_matproc)
     not_mapped = len([r for r in all_results if pd.isna(r["SA2_CODE_2021"])])
@@ -2183,8 +2191,8 @@ def generate_postcode_summary(config):
     output_csv = config["normalized"] / "postcode_summary.csv"
     inst = pd.read_excel(install_xlsx, sheet_name="SGU-Solar", dtype=str)
     cap = pd.read_excel(capacity_xlsx, sheet_name="SGU-Solar", dtype=str)
-    for df in (inst, cap):
-        df.columns = df.iloc[2].fillna("").str.strip()
+    for data_frame in (inst, cap):
+        data_frame.columns = data_frame.iloc[2].fillna("").str.strip()
     inst, cap = inst.iloc[3:].copy(), cap.iloc[3:].copy()
     inst = inst.rename(columns={inst.columns[0]: "Postcode"})
     cap = cap.rename(columns={cap.columns[0]: "Postcode"})
@@ -2333,41 +2341,49 @@ PIPELINE_REGISTRY = {
         "outputs": ["sa2_demographics.csv"],
         "depends_on": ["extract_all_zip_archives_step"],
     },
-    # 12. Patch unmapped postcodes with POA/MAT_PROC (must be before SRES allocation)
+    # 12. Generate SRES mapping (find unmapped postcodes)
+    "generate_sres_sa2_installations_initial": {
+        "func": generate_sres_sa2_installations,
+        "outputs": ["solar_installation_totals_sa2.csv", "sres_unmapped_postcodes.csv"],
+        "depends_on": [
+            "generate_postcode_sa2_allocation",
+        ],
+    },
+    # 13. Patch unmapped postcodes, using unmapped file from previous step
     "patch_unmapped_postcodes_with_poa": {
         "func": patch_unmapped_postcodes_with_poa,
         "outputs": ["manual_postcode_sa2_allocation.csv"],
         "depends_on": [
-            "generate_postcode_sa2_allocation",
+            "generate_sres_sa2_installations_initial",
             "convert_shapefiles_to_geojson_step",
+            "generate_postcode_sa2_allocation",
         ],
     },
-    # 13. SRES SA2 allocation (installations; depends on postcode allocation and patch)
-    "generate_sres_sa2_installations": {
+    # 14. Generate *final* SRES mapping, now that patching is done
+    "generate_sres_sa2_installations_final": {
         "func": generate_sres_sa2_installations,
-        "outputs": ["solar_installation_totals_sa2.csv"],
+        "outputs": ["solar_installation_totals_sa2.csv", "sres_unmapped_postcodes.csv"],
         "depends_on": [
-            "generate_postcode_sa2_allocation",
             "patch_unmapped_postcodes_with_poa",
         ],
     },
-    # 14. Unified metrics table (demographics + installs + allocation)
+    # 15. Unified metrics table (demographics + installs + allocation)
     "generate_metrics_table_sa2": {
         "func": generate_metrics_table_sa2,
         "outputs": ["solar_installation_metrics_sa2.csv"],
         "depends_on": [
             "generate_demographic_profile_sa2",
-            "generate_sres_sa2_installations",
+            "generate_sres_sa2_installations_patched",  # use the patched output!
             "generate_normalized_demographic_allocation",
         ],
     },
-    # 15. SEIFA parsing
+    # 16. SEIFA parsing
     "generate_seifa_sa2_2021": {
         "func": generate_seifa_sa2_2021,
         "outputs": ["seifa_sa2_2021.csv"],
         "depends_on": ["ensure_xls_extensions"],
     },
-    # 16. Integrate SEIFA to metrics
+    # 17. Integrate SEIFA to metrics
     "integrate_sa2_seifa_to_sa2": {
         "func": integrate_sa2_seifa_to_sa2,
         "outputs": ["solar_installation_metrics_with_seifa_sa2.csv"],
@@ -2376,7 +2392,7 @@ PIPELINE_REGISTRY = {
             "generate_metrics_table_sa2",
         ],
     },
-    # 17. Attach geospatial coordinates (centroids) to metrics table
+    # 18. Attach geospatial coordinates (centroids) to metrics table
     "attach_sa2_centroids_to_metrics": {
         "func": attach_sa2_centroids_to_metrics,
         "outputs": ["solar_installation_metrics_with_seifa_sa2_with_centroids.csv"],
@@ -2385,7 +2401,7 @@ PIPELINE_REGISTRY = {
             "convert_shapefiles_to_geojson_step",
         ],
     },
-    # 18. Final merge for Tableau/Kepler-ready output (GeoJSON)
+    # 19. Final merge for Tableau/Kepler-ready output (GeoJSON)
     "post_pipeline_merge_sa2": {
         "func": post_pipeline_merge_sa2,
         "outputs": ["normalized/merged_kepler_ready_sa2.geojson"],
@@ -2433,7 +2449,7 @@ def run_pipeline(config, max_workers=10):
                     continue
                 if step in running_futures.values():
                     if step not in already_warned:
-                        logging.warning(f"Step {step} is already running; skipping.")
+                        logging.warning(f"Step % {step} is already running; skipping.")
                         already_warned.add(step)
                     continue
                 fut = executor.submit(PIPELINE_REGISTRY[step]["func"], config)
